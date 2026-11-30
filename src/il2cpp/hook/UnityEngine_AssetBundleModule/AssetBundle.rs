@@ -235,6 +235,21 @@ static mut MODS_BUNDLES_CACHE: Option<FnvHashMap<String, *mut Il2CppObject>> = N
 static INIT_MODS_BUNDLES: std::sync::Once = std::sync::Once::new();
 
 #[cfg(target_os = "android")]
+static mut EMPTY_MODS: Option<FnvHashMap<String, *mut Il2CppObject>> = None;
+
+/// 空 mod 表（缓存构建失败时退化使用）。static mut 不受 Sync 约束。
+#[cfg(target_os = "android")]
+fn empty_mods() -> &'static FnvHashMap<String, *mut Il2CppObject> {
+    unsafe {
+        let slot = &mut *std::ptr::addr_of_mut!(EMPTY_MODS);
+        if slot.is_none() {
+            *slot = Some(FnvHashMap::default());
+        }
+        slot.as_ref().unwrap()
+    }
+}
+
+#[cfg(target_os = "android")]
 fn get_mods_bundles_cache() -> &'static FnvHashMap<String, *mut Il2CppObject> {
     unsafe {
         INIT_MODS_BUNDLES.call_once(|| {
@@ -245,63 +260,82 @@ fn get_mods_bundles_cache() -> &'static FnvHashMap<String, *mut Il2CppObject> {
             info!("[mods] 全局缓存 {} 个 bundle", mods_bundles.len());
             MODS_BUNDLES_CACHE = Some(mods_bundles);
         });
-        MODS_BUNDLES_CACHE.as_ref().unwrap()
+        // 不用 unwrap：若上面的闭包曾 panic，缓存会是 None，
+        // unwrap 会在每次 LoadAsset 时 panic → abort。退化为空表即可。
+        match MODS_BUNDLES_CACHE.as_ref() {
+            Some(m) => m,
+            None => empty_mods(),
+        }
     }
 }
 
 extern "C" fn LoadAsset_Internal(this: *mut Il2CppObject, name: *mut Il2CppString, type_: *mut Il2CppObject) -> *mut Il2CppObject {
-    // ===== Android：按 RanKaeder 的方式，遍历全局缓存的 mod bundle，命中即返回 =====
+    // ===== Android：与 RanKaeder 参考实现逐字一致，不做任何增删 =====
     #[cfg(target_os = "android")]
     {
+        // 只用全局缓存的mods bundles，不再每次重新加载
         let mods_bundles = get_mods_bundles_cache();
         for (_bundle_name, mod_bundle) in mods_bundles.iter() {
             if mod_bundle.is_null() {
                 continue;
             }
+
+            // 尝试从mod bundle加载同名资源
             let mod_asset = get_orig_fn!(LoadAsset_Internal, LoadAssetFn)(*mod_bundle, name, type_);
             if !mod_asset.is_null() {
+                // 找到mod资源，使用mod版本
                 on_LoadAsset(*mod_bundle, mod_asset, name);
                 return mod_asset;
             }
         }
+
+        // mod中没有找到，使用原始资源
+        let asset = get_orig_fn!(LoadAsset_Internal, LoadAssetFn)(this, name, type_);
+        on_LoadAsset(this, asset, name);
+        return asset;
     }
 
-    // 对齐 RanKaeder 的做法：每次都对所有 mod bundle 现场尝试 LoadAsset，
-    // 命中即返回。不建索引，避免启动时序与指针失效问题。
-    if !name.is_null() {
-        let raw = unsafe { (*name).as_utf16str().to_string() };
-        let bundle = MOD_ASSET_NAMES.lock().unwrap().get(&raw.to_ascii_lowercase()).copied();
-        if let Some(bundle) = bundle {
-            if bundle != 0 {
-                let asset = get_orig_fn!(LoadAsset_Internal, LoadAssetFn)(
-                    bundle as *mut Il2CppObject,
-                    name,
-                    type_,
-                );
-                if !asset.is_null() {
-                    info!("[mods] 命中 mod 资源");
-                    return asset;
+    // ===== Windows：asset 名索引 + 松散 PNG 纹理替换 =====
+    #[cfg(not(target_os = "android"))]
+    {
+        if !name.is_null() {
+            let raw = unsafe { (*name).as_utf16str().to_string() };
+            let bundle = MOD_ASSET_NAMES.lock().unwrap().get(&raw.to_ascii_lowercase()).copied();
+            if let Some(bundle) = bundle {
+                if bundle != 0 {
+                    let asset = get_orig_fn!(LoadAsset_Internal, LoadAssetFn)(
+                        bundle as *mut Il2CppObject,
+                        name,
+                        type_,
+                    );
+                    if !asset.is_null() {
+                        info!("[mods] 命中 mod 资源");
+                        return asset;
+                    }
                 }
             }
         }
-    }
-    if !name.is_null() {
-        let raw = unsafe { (*name).as_utf16str().to_string() };
-        let key = normalize_asset_name(&raw);
-        if !key.is_empty() {
-            let hit = MOD_ASSETS.lock().unwrap().get(&key).copied();
-            if let Some(asset) = hit {
-                info!("[mods] 覆盖 asset: {raw}");
-                return asset as *mut Il2CppObject;
+        if !name.is_null() {
+            let raw = unsafe { (*name).as_utf16str().to_string() };
+            let key = normalize_asset_name(&raw);
+            if !key.is_empty() {
+                let hit = MOD_ASSETS.lock().unwrap().get(&key).copied();
+                if let Some(asset) = hit {
+                    info!("[mods] 覆盖 asset: {raw}");
+                    return asset as *mut Il2CppObject;
+                }
             }
         }
+        let asset = get_orig_fn!(LoadAsset_Internal, LoadAssetFn)(this, name, type_);
+        if !asset.is_null() {
+            apply_mod_texture(asset);
+        }
+        on_LoadAsset(this, asset, name);
+        return asset;
     }
-    let asset = get_orig_fn!(LoadAsset_Internal, LoadAssetFn)(this, name, type_);
-    if !asset.is_null() {
-        apply_mod_texture(asset);
-    }
-    on_LoadAsset(this, asset, name);
-    asset
+
+    #[allow(unreachable_code)]
+    std::ptr::null_mut()
 }
 
 pub fn LoadAsset_Internal_orig(this: *mut Il2CppObject, name: *mut Il2CppString, type_: *mut Il2CppObject) -> *mut Il2CppObject {
@@ -350,7 +384,24 @@ pub fn on_LoadAsset(bundle: *mut Il2CppObject, asset: *mut Il2CppObject, name: *
         return;
     };
 
-    handler(bundle, asset, unsafe { (*name).as_utf16str() });
+    // 致命防护：on_LoadAsset 的各 handler 会做资源替换（翻译贴图/Flash/时间轴等），
+    // 其中任何越界 panic 都会穿过本文件外层的 extern "C"（LoadAsset_Internal /
+    // AssetBundleRequest::GetResult），Rust 无法跨 FFI 边界 unwind → 直接 abort。
+    // 这里就地兜住：替换失败只记错误、保留原资源，绝不让进程退出。
+    let name_str = unsafe { (*name).as_utf16str() };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        handler(bundle, asset, name_str);
+    }));
+    if let Err(e) = result {
+        let msg = if let Some(s) = e.downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = e.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic".to_owned()
+        };
+        error!("[on_LoadAsset] asset 后处理 panic，已跳过: {} ({})", name_str, msg);
+    }
 }
 
 type LoadFromFileInternalFn = extern "C" fn(path: *mut Il2CppString, crc: u32, offset: u64) -> *mut Il2CppObject;

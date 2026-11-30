@@ -138,6 +138,21 @@ pub fn replace_texture_with_diff_ex<P1: AsRef<Path>, P2: AsRef<Path>>(
     let orig_pixels_array = Texture2D::GetPixels32(new_texture, 0);
     let orig_pixels = unsafe { orig_pixels_array.as_slice() };
 
+    // 越界防护：width*height 来自 Texture.GetDataWidth/Height，而 pixels/orig_pixels
+    // 的实际长度可能与之不符（Android 上纹理不可读、格式不同、或 GetPixels32 返回空
+    // 都会导致不一致）。原实现直接索引，越界即 panic → 在 extern "C" 里 abort。
+    let need_rgba = width.saturating_mul(height).saturating_mul(4);
+    if pixels.len() < need_rgba || orig_pixels.len() < width.saturating_mul(height) {
+        error!(
+            "Texture pixel buffer size mismatch (diff {}B/<{need_rgba}B, orig {} px/<{} px): {}",
+            pixels.len(),
+            orig_pixels.len(),
+            width.saturating_mul(height),
+            diff_path.as_ref().display()
+        );
+        return false;
+    }
+
     // Apply diff (reuse/write directly into diff pixels buffer)
     for y in 0..height {
         for x in 0..width {
