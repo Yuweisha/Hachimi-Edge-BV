@@ -142,6 +142,7 @@ pub fn start_click(x: i32, y: i32) {
     UP_LOGGED.store(0, Ordering::Release);
     VBTN_LOGGED.store(0, Ordering::Release);
     SIM_LOGGED.store(0, Ordering::Release);
+    #[cfg(target_os = "windows")]
     super::GallopInput::reset_adjust_log();
     PHASE.store(1, Ordering::Release);
     info!("[input-inject] phase=down at ({x},{y})");
