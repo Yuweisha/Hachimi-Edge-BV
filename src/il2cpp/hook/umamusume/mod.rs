@@ -75,6 +75,14 @@ mod LiveTheaterUnlock;
 mod CharacterNoteUnlock;
 pub mod GachaBannerSuppress;
 pub mod MovieProbe;
+pub mod UiClicker;
+pub mod HttpResponseProbe;
+pub mod UiQueue;
+pub mod MpDecode;
+pub mod ObjDump;
+pub mod ChoiceReward;
+pub mod ClickProbe;
+pub mod InputInject;
 pub mod CySpringController;
 mod LiveUtil;
 /// Live 动作数据借用：hook `MasterCharacterSystemText.GetBySystemTextId`。
@@ -277,6 +285,10 @@ pub fn init() {
                     CharacterNoteUnlock::init(image);
     GachaBannerSuppress::init(image);
     MovieProbe::init(image);
+    UiClicker::init(image);
+    ClickProbe::init(image);
+    InputInject::init();
+    HttpResponseProbe::init();
     CySpringController::init(image);
     LiveUtil::init(image);
     LiveMotionDataBorrow::init(image);

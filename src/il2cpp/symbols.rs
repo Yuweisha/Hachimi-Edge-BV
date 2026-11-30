@@ -607,6 +607,7 @@ impl SingletonLike {
 
 // GCHandle wrapper
 #[repr(transparent)]
+#[derive(Clone)]
 pub struct GCHandle(u32);
 
 impl GCHandle {

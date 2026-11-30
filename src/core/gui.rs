@@ -3904,15 +3904,6 @@ impl Gui {
                     }
                     ui.separator();
 
-                    if ui.button(t!("menu.return_to_lobby")).clicked() {
-                        crate::il2cpp::hook::umamusume::SceneManager::force_goto_home();
-                    }
-                    #[cfg(target_os = "windows")]
-                    if ui.button(t!("menu.force_goto_title")).clicked() {
-                        crate::il2cpp::hook::umamusume::ErrorSkip::force_goto_title();
-                    }
-                    ui.separator();
-
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.heading(t!("menu.stats_heading"));
                         ui.label(&self.fps_text);

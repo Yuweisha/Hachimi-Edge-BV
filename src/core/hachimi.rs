@@ -438,6 +438,13 @@ impl Hachimi {
 
         hachimi_impl::on_hooking_finished(self);
 
+        // 在游戏开始加载资源之前把 mods 的 AB 注册好。
+        // Windows 走 load_mods_once（asset 名索引 + 指针直取）；
+        // Android 走 LoadAsset_Internal 里的全局 bundle 缓存（RanKaeder 方式），
+        // 由首次 LoadAsset 惰性触发，这里不预加载，避免主线程阻塞。
+        #[cfg(not(target_os = "android"))]
+        crate::il2cpp::hook::UnityEngine_AssetBundleModule::AssetBundle::load_mods_once();
+
         Hachimi::instance().start_translation_updater_thread();
 
         for plugin in self.plugins.lock().unwrap().iter() {

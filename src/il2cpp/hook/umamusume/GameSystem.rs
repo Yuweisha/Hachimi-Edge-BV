@@ -47,6 +47,8 @@ extern "C" fn GameSystem_Update(this: *mut Il2CppObject) {
     // 主线程心跳：卡死看门狗据此判断是否卡住并采样栈。
     super::StallWatchdog::beat();
 
+    super::UiQueue::drain();
+    super::InputInject::tick();
     crate::core::gui::race_slider_drain();
     HorseRaceInfo::refresh_race_state_cache();
     RaceManagerReplayBase::refresh_playback_gated_cache();
