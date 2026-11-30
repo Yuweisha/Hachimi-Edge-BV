@@ -34,7 +34,7 @@ pub fn beat() {
 
 #[cfg(target_os = "windows")]
 mod win {
-    use super::*;
+    
     use std::ffi::c_void;
 
     #[repr(C)]

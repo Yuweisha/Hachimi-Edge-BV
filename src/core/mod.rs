@@ -21,6 +21,7 @@ pub mod utils;
 pub mod http;
 pub mod tl_repo;
 pub mod log;
+#[cfg(not(target_os = "android"))]
 mod ipc;
 
 pub mod sugoi_client;

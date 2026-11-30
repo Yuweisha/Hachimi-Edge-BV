@@ -286,8 +286,11 @@ pub fn init() {
     GachaBannerSuppress::init(image);
     MovieProbe::init(image);
     UiClicker::init(image);
+    #[cfg(not(target_os = "android"))]
     ClickProbe::init(image);
+    #[cfg(not(target_os = "android"))]
     InputInject::init();
+    #[cfg(not(target_os = "android"))]
     HttpResponseProbe::init();
     CySpringController::init(image);
     LiveUtil::init(image);

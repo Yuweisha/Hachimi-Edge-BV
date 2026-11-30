@@ -1,5 +1,4 @@
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use fnv::FnvHashMap;
 use once_cell::sync::Lazy;
@@ -11,7 +10,7 @@ use crate::{core::{Hachimi, ext::Utf16StringExt, game::Region, hachimi::AssetMet
         umamusume::{StoryParamChangeEffect, StoryRaceTextAsset, StoryTimelineData, TextDotData, TextRubyData},
         Cute_UI_Assembly::AtlasReference,
         UnityEngine_CoreModule::{GameObject, Texture2D, Object}
-    }, symbols::{Array, GCHandle, get_assembly_image, get_class}, types::*
+    }, symbols::{Array, GCHandle}, types::*
 }};
 
 pub const ASSET_PATH_PREFIX: &str = "assets/_gallopresources/bundle/resources/";

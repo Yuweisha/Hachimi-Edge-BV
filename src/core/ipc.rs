@@ -872,7 +872,7 @@ fn on_http_request(request: &mut Request) -> Result<CommandResponse, Error> {
         }
 
         Command::ClickStepNext { settle_ms } => {
-            let (before_count, before_hash) = UiQueue::run_on_main(UiClicker::signature).unwrap_or((0, 0));
+            let (_before_count, before_hash) = UiQueue::run_on_main(UiClicker::signature).unwrap_or((0, 0));
             let clicked = UiQueue::run_on_main(UiClicker::click_step_next);
             let clicked = match clicked {
                 Some(Ok(name)) => name,

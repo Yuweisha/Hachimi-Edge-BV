@@ -7,7 +7,9 @@ use textwrap::wrap_algorithms::Penalties;
 
 use crate::{core::{gui, plugin_api::Plugin, updater}, gui_impl, hachimi_impl, il2cpp::{self, hook::umamusume::{CySpringController::SpringUpdateMode, GameSystem}, sql::{CharacterData, LiveData, SkillDataDesc, SkillInfo}}};
 
-use super::{game::{Game, Region}, ipc, plurals, template, template_filters, tl_repo, utils, Error, Interceptor};
+use super::{game::{Game, Region}, plurals, template, template_filters, tl_repo, utils, Error, Interceptor};
+#[cfg(not(target_os = "android"))]
+use super::ipc;
 
 pub const REPO_PATH: &str = "Yuweisha/Hachimi-Edge-BV";
 pub const CHANGELOG_REPO_ENDPOINT: &str = "https://codeberg.org/Hachimi-Edge/changelog/raw/branch/main";
@@ -432,6 +434,7 @@ impl Hachimi {
             gui_impl::init();
         }
 
+        #[cfg(not(target_os = "android"))]
         if config.enable_ipc {
             ipc::start_http(config.ipc_listen_all);
         }
@@ -439,9 +442,15 @@ impl Hachimi {
         hachimi_impl::on_hooking_finished(self);
 
         // 在游戏开始加载资源之前把 mods 的 AB 注册好。
-        // Windows 走 load_mods_once（asset 名索引 + 指针直取）；
-        // Android 走 LoadAsset_Internal 里的全局 bundle 缓存（RanKaeder 方式），
-        // 由首次 LoadAsset 惰性触发，这里不预加载，避免主线程阻塞。
+        // Windows：load_mods_once（asset 名索引 + 指针直取）。
+        // Android：与 RanKaeder 原版一致，在 hooking 完成后立即预加载，
+        //          不能留到 LoadAsset_Internal 里惰性触发——那会在资源加载
+        //          关键路径上同步加载 bundle，导致主线程卡死（0% 卡住）。
+        #[cfg(target_os = "android")]
+        {
+            use crate::il2cpp::ext::LocalizedDataExt;
+            let _mods_bundles = self.localized_data.load().load_mods_asset_bundles();
+        }
         #[cfg(not(target_os = "android"))]
         crate::il2cpp::hook::UnityEngine_AssetBundleModule::AssetBundle::load_mods_once();
 

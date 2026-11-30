@@ -318,7 +318,7 @@ pub fn training_params(image: *const Il2CppImage) -> Vec<TrainingItem> {
         let mut has_info = false;
         let mut info_class = String::new();
         let mut param_type = String::new();
-        let mut last_error = String::new();
+        let _last_error = String::new();
         let mut failure_rate: i32 = -1;
         let mut value_class = String::new();
         let mut value_fields = Vec::new();
