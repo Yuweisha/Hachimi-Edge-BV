@@ -248,7 +248,7 @@ extern "C" fn CutInAlterLateUpdate(this: *mut Il2CppObject, pos: *mut std::ffi::
             // cutin 场景没有 tick 调用点，这里手动驱动输入。
             // 自由相机由 `cutin_free_camera` 单独控制，不再改写 `windows.free_camera.enabled`
             // （旧实现在 Android 上写配置，导致「没开菜单也会自己开」）。
-            crate::windows::free_camera::tick_cutin();
+            crate::core::free_camera::tick_cutin();
             // 覆盖动作统一放到 `CutInTimelineController.AlterLateUpdate` 之后做
             // （见 CTL_AlterLateUpdate）：那里的返回点是整帧过场相机写入的最后一站。
         }
@@ -440,7 +440,7 @@ unsafe fn apply_cutin_head_camera(ctl: *mut Il2CppObject, cam: *mut Il2CppObject
     if config.cutin_free_camera {
         #[cfg(target_os = "windows")]
         {
-            use crate::windows::free_camera;
+            use crate::core::free_camera;
             // 首次进入：以游戏当前的相机位姿为起点（保持默认视角，不跳到头部）
             if let (Some(cur_pos), Some(cur_rot)) = (
                 camera_world_position(cam_tr),
@@ -549,7 +549,7 @@ type CTLAlterLateFn = extern "C" fn(this: *mut Il2CppObject) -> bool;
 extern "C" fn CTL_AlterLateUpdate(this: *mut Il2CppObject) -> bool {
     unsafe { ctl_touch(this); }
     #[cfg(target_os = "windows")]
-    crate::windows::free_camera::begin_cutin_scene();
+    crate::core::free_camera::begin_cutin_scene();
     let ret = get_orig_fn!(CTL_AlterLateUpdate, CTLAlterLateFn)(this);
 
     // 这一帧的相机已由游戏写完（AlterLateUpdate_MotionCamera → CutInTimelineMotionCamera），

@@ -138,19 +138,32 @@ pub fn replace_texture_with_diff_ex<P1: AsRef<Path>, P2: AsRef<Path>>(
     let orig_pixels_array = Texture2D::GetPixels32(new_texture, 0);
     let orig_pixels = unsafe { orig_pixels_array.as_slice() };
 
-    // 越界防护：width*height 来自 Texture.GetDataWidth/Height，而 pixels/orig_pixels
-    // 的实际长度可能与之不符（Android 上纹理不可读、格式不同、或 GetPixels32 返回空
-    // 都会导致不一致）。原实现直接索引，越界即 panic → 在 extern "C" 里 abort。
+    // 逐像素安全访问：width*height 来自 Texture.GetDataWidth/Height，
+    // 而 pixels / orig_pixels 的实际长度可能与之不符（Android 上纹理不可读、
+    // 格式不同、或 GetPixels32 返回空都会不一致）。原实现直接索引，越界即 panic
+    // → 在 extern "C" 里 abort。
+    //
+    // 注意：不能因为长度不足就整体 return false —— 曾这样改导致绝大部分贴图替换
+    // 直接失效。正确做法是逐像素用 get/get_mut 判断，越界的像素跳过即可。
     let need_rgba = width.saturating_mul(height).saturating_mul(4);
-    if pixels.len() < need_rgba || orig_pixels.len() < width.saturating_mul(height) {
+    if pixels.len() < need_rgba {
         error!(
-            "Texture pixel buffer size mismatch (diff {}B/<{need_rgba}B, orig {} px/<{} px): {}",
+            "Texture diff buffer too small (diff {}B/<{need_rgba}B): {}",
             pixels.len(),
-            orig_pixels.len(),
-            width.saturating_mul(height),
             diff_path.as_ref().display()
         );
         return false;
+    }
+    let orig_len = orig_pixels.len();
+    let orig_need = width.saturating_mul(height);
+    if orig_len < orig_need {
+        warn!(
+            "Texture orig pixel buffer smaller than expected ({} px/<{} px), \
+             透明像素将保留 diff 原值: {}",
+            orig_len,
+            orig_need,
+            diff_path.as_ref().display()
+        );
     }
 
     // Apply diff (reuse/write directly into diff pixels buffer)
@@ -158,12 +171,16 @@ pub fn replace_texture_with_diff_ex<P1: AsRef<Path>, P2: AsRef<Path>>(
         for x in 0..width {
             let start = (y * width + x) * 4;
             let end = start + 4;
-            let pixel = &mut pixels[start..end];
+            let Some(pixel) = pixels.get_mut(start..end) else {
+                continue;
+            };
             if pixel[3] == 0 {
                 // Use original pixel if diff pixel is transparent
                 // Original image is flipped
-                let orig_pixel = &orig_pixels[(height - y - 1) * width + x];
-                pixel.copy_from_slice(orig_pixel.as_slice());
+                let src = (height - y - 1) * width + x;
+                if let Some(orig_pixel) = orig_pixels.get(src) {
+                    pixel.copy_from_slice(orig_pixel.as_slice());
+                }
             }
             else if pixel == [255, 0, 255, 255] {
                 // Make pixel transparent if it's #FF00FF
@@ -198,33 +215,41 @@ pub fn replace_texture_with_diff_ex<P1: AsRef<Path>, P2: AsRef<Path>>(
     // Reclaim some memory...
     std::mem::drop(pixels);
 
-    // Create output dir
-    let Some(path_dir) = path.as_ref().parent() else {
-        return false;
-    };
-    match std::fs::create_dir_all(path_dir) {
-        Ok(_) => (),
-        Err(e) => {
-            error!("Failed to create directory: {}", e);
-            return false;
+    // 把合成结果缓存回原 PNG（下次可走快速路径）。
+    //
+    // 这一步只是缓存，不是替换的必要条件：内存里的 png_buffer 已经可用了。
+    // 曾经写文件失败就 return false，导致整张贴图放弃替换 —— 安卓上
+    // /sdcard/Android/media/<pkg>/hachimi 属主与游戏 uid 不一致（重装后 uid 变化）
+    // 时写入报 Permission denied，于是所有贴图替换全部失效。
+    let mut cached_ok = false;
+    if let Some(path_dir) = path.as_ref().parent() {
+        if let Err(e) = std::fs::create_dir_all(path_dir) {
+            warn!("Failed to create diff cache dir ({}): {}", path_dir.display(), e);
+        } else {
+            match std::fs::File::create(&path) {
+                Ok(mut out_file) => {
+                    if let Err(e) = out_file.write(&png_buffer) {
+                        warn!("Failed to write diff cache {}: {}", path.as_ref().display(), e);
+                    } else {
+                        cached_ok = true;
+                    }
+                }
+                Err(e) => {
+                    warn!("Failed to create diff cache file {}: {}", path.as_ref().display(), e);
+                }
+            }
         }
     }
 
-    // Write to file
-    let mut out_file = match std::fs::File::create(&path) {
-        Ok(v) => v,
-        Err(e) => {
-            error!("Failed to create file: {}", e);
-            return false;
-        }
-    };
-
-    if let Err(e) = out_file.write(&png_buffer) {
-        error!("Failed to write to file: {}", e);
-        return false;
+    if cached_ok {
+        store_source_texture_hash(path.as_ref(), orig_pixels);
     }
-
-    store_source_texture_hash(path.as_ref(), orig_pixels);
+    else {
+        // 缓存写不进去：本进程内记住已验证，避免每次都重算
+        if let Ok(mut verified) = VERIFIED_SOURCE_CACHES.lock() {
+            verified.insert(path.as_ref().to_path_buf());
+        }
+    }
 
     // And finally load image to texture
     let png_array = Array::<u8>::new(mscorlib::Byte::class(), png_buffer.len());
@@ -271,6 +296,30 @@ pub fn umamusume_enum_options(class_name: &std::ffi::CStr) -> Vec<String> {
         }
     }
     options
+}
+
+pub fn vec3_add(a: Vector3_t, b: Vector3_t) -> Vector3_t {
+    Vector3_t {
+        x: a.x + b.x,
+        y: a.y + b.y,
+        z: a.z + b.z,
+    }
+}
+
+pub fn vec3_sub(a: Vector3_t, b: Vector3_t) -> Vector3_t {
+    Vector3_t {
+        x: a.x - b.x,
+        y: a.y - b.y,
+        z: a.z - b.z,
+    }
+}
+
+pub fn vec3_len_sq(v: Vector3_t) -> f32 {
+    v.x * v.x + v.y * v.y + v.z * v.z
+}
+
+pub fn vec3_dist_sq(a: Vector3_t, b: Vector3_t) -> f32 {
+    vec3_len_sq(vec3_sub(a, b))
 }
 
 const FONT_PATH_ENTRY: &str = "font_path.txt";

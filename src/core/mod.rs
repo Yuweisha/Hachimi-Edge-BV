@@ -35,3 +35,4 @@ pub mod taskbar;
 pub mod captions;
 pub mod live_utils;
 pub mod voice_replace;
+pub mod free_camera;
