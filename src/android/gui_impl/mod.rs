@@ -1,4 +1,5 @@
 mod render_hook;
+pub mod overlay;
 pub mod input_hook;
 pub mod keymap;
 

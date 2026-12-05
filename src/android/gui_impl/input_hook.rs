@@ -729,6 +729,9 @@ fn get_motion_axis(env: &mut JNIEnv, input_event: &JObject, axis: jint) -> f32 {
 
 type NativeInjectEventFn = extern "C" fn(env: JNIEnv, obj: JObject, input_event: JObject, extra_param: jint) -> jboolean;
 extern "C" fn nativeInjectEvent(mut env: JNIEnv, obj: JObject, input_event: JObject, extra_param: jint) -> jboolean {
+    // 这里在 UI 线程，且一定晚于 Unity 建好 surface：作为 overlay 的创建时机
+    super::overlay::ensure(&mut env);
+
     let action = env.call_method(&input_event, "getAction", "()I", &[])
         .unwrap()
         .i()
