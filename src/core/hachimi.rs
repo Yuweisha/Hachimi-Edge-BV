@@ -809,47 +809,59 @@ impl Default for GlobalCharReplaceEntry {
 
 #[derive(Deserialize, Serialize, Clone)]
 pub struct GlobalCharReplaceConfig {
+    /// 总开关
     #[serde(default)]
     pub enable: bool,
-    #[serde(default = "Config::default_true")]
-    pub replace_universal: bool,
-    #[serde(default)]
-    pub song_force_chara: i32,
-    ///
-    #[serde(default)]
-    pub replace_in_cutscene: bool,
+    /// 自动替换服装：目标角色按场景自动选一套同 head_sub 的服装。
     #[serde(default = "Config::default_true")]
     pub auto_dress: bool,
-    /// 是否在比赛场景（ctrl=1）里替换角色。
-    /// 默认 false —— 实测比赛里替换会让画面出现彩色横条/色块，且污染后续场景直到重开游戏。
-    #[serde(default)]
-    pub replace_in_race: bool,
-    /// 套动作：角色被替换后，动作资源也一起换成新角色的。
-    /// 路径形如 3d/motion/event/body/chara/chr1011_00/anm，把 chr{N} 段换成 new_char_id。
-    #[serde(default = "Config::default_true")]
-    pub replace_motion: bool,
-    /// 保留原角色动作：模型换成新角色，但动作仍用原角色的 clip。
-    ///
-    /// 原理：`_motionDressId` 决定动作资源按哪个角色/服装的 rig 去找。
-    /// 默认它被设成替换后的 dress，于是动作也跟着换成新角色；
-    /// 打开本项后保持原值，模型换新、动作沿用旧的（Unity 会做 retarget）。
+    /// 保留原动作：模型换成目标角色，但动作数据 / 动作路径 / motionDress 全部沿用原角色。
+    /// 关闭时动作整套跟目标角色（等价于旧的 replace_motion）。
     #[serde(default)]
     pub keep_original_motion: bool,
+    /// 模式开关（**唯一**的模式判定）
+    /// - `Some(true)` / 未配置且无旧字段 → 模式1：替换数据层（`_charaId` 变 B，语音/口头/互动/动作全 B）
+    /// - `Some(false)` → 模式2：只换模型，`_charaId` 保持 A，互动/语音/动作/数据全 A
+    ///
+    /// 旧配置里 `skin_only: true` 会被 `data_layer()` 反推成模式2。
+    #[serde(default)]
+    pub replace_data_layer: Option<bool>,
+    /// 旧字段（仅用于读取旧配置后反推模式；不再出现在 UI）
+    #[serde(default)]
+    pub skin_only: bool,
+    /// Live 声部强制角色（0 = 不启用）
+    #[serde(default)]
+    pub song_force_chara: i32,
     #[serde(default)]
     pub data: Vec<GlobalCharReplaceEntry>,
+}
+
+impl GlobalCharReplaceConfig {
+    /// 是否替换数据层（模式1）。唯一判定点，其他代码不要各自解释配置。
+    pub fn data_layer(&self) -> bool {
+        self.replace_data_layer.unwrap_or(!self.skin_only)
+    }
+
+    /// 模式2：只换模型
+    pub fn model_only(&self) -> bool {
+        self.enable && !self.data_layer()
+    }
+
+    /// 动作是否沿用原角色：显式开关，或模式2（只换模型时动作必然跟 A）
+    pub fn motion_from_orig(&self) -> bool {
+        self.keep_original_motion || self.model_only()
+    }
 }
 
 impl Default for GlobalCharReplaceConfig {
     fn default() -> Self {
         Self {
             enable: false,
-            replace_universal: true,
-            song_force_chara: 0,
-            replace_in_cutscene: false,
             auto_dress: true,
-            replace_in_race: false,
-            replace_motion: true,
             keep_original_motion: false,
+            replace_data_layer: None,
+            skin_only: false,
+            song_force_chara: 0,
             data: Vec::new(),
         }
     }
@@ -1649,7 +1661,7 @@ mod global_char_replace_tests {
 
         let config: GlobalCharReplaceConfig = serde_json::from_str(json).expect("deserialize");
         assert!(!config.enable);
-        assert!(config.replace_universal, "replaceUniversal defaults to true");
+        assert!(config.data_layer(), "默认替换数据层（模式1）");
         assert_eq!(config.data.len(), 1);
 
         let entry = &config.data[0];
@@ -1684,7 +1696,7 @@ mod global_char_replace_tests {
     fn defaults_when_absent() {
         let config: Config = serde_json::from_str("{}").expect("deserialize");
         assert!(!config.replace_global_char.enable);
-        assert!(config.replace_global_char.replace_universal);
+        assert!(config.replace_global_char.data_layer(), "默认模式1");
         assert!(config.replace_global_char.data.is_empty());
     }
 }

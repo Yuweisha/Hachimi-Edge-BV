@@ -7465,28 +7465,20 @@ impl ConfigEditor {
                 ui.checkbox(&mut cfg.enable, "");
                 ui.end_row();
 
-                ui.label(t!("config_editor.char_replace_universal"));
-                ui.checkbox(&mut cfg.replace_universal, "");
-                ui.end_row();
-
                 ui.label(t!("config_editor.char_replace_auto_dress"));
                 ui.checkbox(&mut cfg.auto_dress, "");
                 ui.end_row();
 
-                ui.label(t!("config_editor.char_replace_cutscene"));
-                ui.checkbox(&mut cfg.replace_in_cutscene, "");
-                ui.end_row();
-
-                ui.label(t!("config_editor.char_replace_motion"));
-                ui.checkbox(&mut cfg.replace_motion, "");
-                ui.end_row();
-
-                ui.label(t!("config_editor.char_replace_in_race"));
-                ui.checkbox(&mut cfg.replace_in_race, "");
-                ui.end_row();
-
                 ui.label(t!("config_editor.char_replace_keep_motion"));
                 ui.checkbox(&mut cfg.keep_original_motion, "");
+                ui.end_row();
+
+                // 模式开关：勾选 = 模式1（替换数据层），取消 = 模式2（只换模型）
+                ui.label(t!("config_editor.char_replace_data_layer"));
+                let mut data_layer = cfg.data_layer();
+                if ui.checkbox(&mut data_layer, "").changed() {
+                    cfg.replace_data_layer = Some(data_layer);
+                }
                 ui.end_row();
             });
         ui.add_space(6.0);

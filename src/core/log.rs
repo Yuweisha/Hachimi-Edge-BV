@@ -9,4 +9,8 @@ pub fn init(debug_mode: bool, file_logging: bool) {
     };
 
     log_impl::init(filter_level, file_logging);
+
+    // Android 上 panic 原文不进 logcat，装 hook 便于定位崩溃点
+    #[cfg(target_os = "android")]
+    log_impl::install_panic_hook();
 }

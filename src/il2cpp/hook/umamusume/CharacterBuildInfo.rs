@@ -1,11 +1,12 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::{
     core::{hachimi::GlobalCharReplaceConfig, Hachimi},
     il2cpp::symbols::Thread,
     il2cpp::{
+        ext::{Il2CppStringExt, StringExt},
         sql,
-        symbols::{get_field_from_name, get_field_value, get_method_addr, set_field_value},
+        symbols::{get_class, get_field_from_name, get_field_value, get_method_addr, set_field_value},
         types::*,
     },
 };
@@ -233,6 +234,28 @@ fn sync_body_shape(this: *mut Il2CppObject, chara_id: i32) {
     }
 }
 
+
+/// 模式2（只换模型）适用的场景。
+///
+/// 迷你角色（ctrl=13）走 `mchr/mbdy/mtail` 独立资源，目标角色通常没有 →
+/// 寻址失败会变成大白块，所以模式2 一律不碰它，仍交给模式1 的 mini 分支处理
+/// （需要 per-entry 的 `replace_mini` + 目标服装 `have_mini`）。
+fn mode2_allowed(ctrl: i32) -> bool {
+    if ctrl == UmaControllerType::Mini as i32 {
+        return false;
+    }
+    if !is_replacable(ctrl) {
+        return false;
+    }
+    // 比赛 / 过场 / 特写：沿用模式1 的“不替换”规则
+    !matches!(
+        ctrl,
+        x if x == UmaControllerType::Race as i32
+            || x == UmaControllerType::EventTimeline as i32
+            || x == UmaControllerType::CutIn as i32
+    )
+}
+
 fn replace_char_controller(
     chara_id: &mut i32, dress_id: &mut i32, head_id: &mut i32,
     controller_type: i32, allow_orig: bool
@@ -249,9 +272,7 @@ fn replace_char_controller(
         return false;
     }
 
-    if !char_replace.replace_universal && !char_replace.auto_dress && *dress_id < 100000 {
-        return false;
-    }
+    // 服装一律允许替换（旧的 replace_universal 开关已收束掉，等价于恒 true）
 
     debug!(
         "[replace] 进入 ctrl={} chara={} dress={} head={}",
@@ -289,22 +310,20 @@ fn replace_char_controller(
         return false;
     }
 
-    if !char_replace.replace_in_cutscene
-        && matches!(
-            controller_type,
-            x if x == UmaControllerType::EventTimeline as i32
-                || x == UmaControllerType::CutIn as i32
-        )
-    {
+    // 过场 / 特写：默认不替换（旧的 replace_in_cutscene 开关已收束掉）
+    if matches!(
+        controller_type,
+        x if x == UmaControllerType::EventTimeline as i32
+            || x == UmaControllerType::CutIn as i32
+    ) {
         return false;
     }
 
     // 比赛场景（ctrl=1）默认不替换：
     //   实测替换后画面出现彩色横条/色块，而且会持续污染后续场景，直到重开游戏才恢复。
     //   需要换比赛里的角色时把 config 的 replace_in_race 设为 true。
-    if !char_replace.replace_in_race
-        && controller_type == UmaControllerType::Race as i32
-    {
+    // 比赛场景：固定不替换（旧的 replace_in_race 开关已收束掉）
+    if controller_type == UmaControllerType::Race as i32 {
         return false;
     }
 
@@ -374,6 +393,14 @@ fn replace_char_controller(
 pub static CURRENT_CONTROLLER_TYPE: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(-1);
 
+/// 只套皮：原角色（0 = 未启用）
+pub static SKIN_ORIG_CHARA: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+/// 只套皮：目标角色（0 = 未启用）
+pub static SKIN_TARGET_CHARA: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(0);
+
+
 /// 替换前的原 dress_id，供 `keep_original_motion` 使用
 pub static CURRENT_ORIG_DRESS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
@@ -392,6 +419,11 @@ static mut BODY_SIZE_FIELD: *mut FieldInfo = 0 as _;
 static mut BUST_TYPE_FIELD: *mut FieldInfo = 0 as _;
 static mut SKIN_TYPE_FIELD: *mut FieldInfo = 0 as _;
 static mut SOCKS_TYPE_FIELD: *mut FieldInfo = 0 as _;
+static mut CHARA_PATH_INFO_FIELD: *mut FieldInfo = 0 as _;
+static mut CLOTH_PATH_INFO_FIELD: *mut FieldInfo = 0 as _;
+/// 预解析的路径字段（在 init 阶段取，绝不能放进 Rebuild —— 会触发类懒初始化）
+static mut CHARA_ARR_FIELDS: [*mut FieldInfo; 8] = [0 as _; 8];
+static mut CLOTH_ARR_FIELDS: [*mut FieldInfo; 4] = [0 as _; 4];
 
 
 /// il2cpp 实例方法在 native 侧签名是 `(this, args..., const MethodInfo* method)`。
@@ -400,6 +432,8 @@ static mut SOCKS_TYPE_FIELD: *mut FieldInfo = 0 as _;
 /// `CharacterBuildInfo_Rebuild+2320` 处 SIGSEGV，fault addr 0x792ffffff0）。
 type CharacterBuildInfoRebuildFn = extern "C" fn(this: *mut Il2CppObject, method: *mut std::ffi::c_void);
 extern "C" fn CharacterBuildInfo_Rebuild(this: *mut Il2CppObject, method: *mut std::ffi::c_void) {
+    // 模式2（model_only）：id 保持 A，只把模型路径就地改成 B
+    let mut skin2: Option<(i32, i32)> = None;
     unsafe {
         if !CHARA_ID_FIELD.is_null() {
             let mut chara_id: i32 = get_field_value(this, CHARA_ID_FIELD);
@@ -409,7 +443,24 @@ extern "C" fn CharacterBuildInfo_Rebuild(this: *mut Il2CppObject, method: *mut s
             let mut head_model_sub_id: i32 = get_field_value(this, HEAD_MODEL_SUB_ID_FIELD);
 
 
-            let replaced = replace_char_controller(&mut chara_id, &mut dress_id, &mut head_model_sub_id, controller_type, false);
+            let model_only = Hachimi::instance()
+                .config
+                .load()
+                .replace_global_char
+                .model_only();
+            let skin2_target = if model_only && mode2_allowed(controller_type) {
+                mode2_target(chara_id)
+            } else {
+                None
+            };
+            let replaced = if skin2_target.is_some() {
+                // 模式2：**id 照模式1 换**（资源清单必须与加载一致，否则无限加载），
+                // 只把数据层查询（动作/语音/口型/互动）映射回原角色。
+                skin2 = Some((chara_id, skin2_target.unwrap()));
+                replace_char_controller(&mut chara_id, &mut dress_id, &mut head_model_sub_id, controller_type, false)
+            } else {
+                replace_char_controller(&mut chara_id, &mut dress_id, &mut head_model_sub_id, controller_type, false)
+            };
             if replaced {
                 set_field_value(this, CHARA_ID_FIELD, &chara_id);
                 set_field_value(this, DRESS_ID_FIELD, &dress_id);
@@ -438,7 +489,8 @@ extern "C" fn CharacterBuildInfo_Rebuild(this: *mut Il2CppObject, method: *mut s
                     .load()
                     .replace_global_char
                     .keep_original_motion;
-                let motion_dress = if keep_motion {
+                // 只套皮：动作也必须沿用原角色（motionDress 保持原值）
+                let motion_dress = if keep_motion || model_only {
                     CURRENT_ORIG_DRESS.load(Ordering::Acquire)
                 } else {
                     dress_id
@@ -452,7 +504,28 @@ extern "C" fn CharacterBuildInfo_Rebuild(this: *mut Il2CppObject, method: *mut s
     }
 
     get_orig_fn!(CharacterBuildInfo_Rebuild, CharacterBuildInfoRebuildFn)(this, method);
+
+    if let Some((a, b)) = skin2 {
+        debug!("[skin2] 模式2：id 已换成 {}（原 {}），数据层将映射回原角色", b, a);
+    }
+
+    // 只套皮：Rebuild 已把 `_charaBuildPathInfo` / `_clothBuildPathInfo` 按原角色填好。
+    // 必须**在这里**换路径 —— `CreateModelLoaderResourceHash()` 要到 CreateModel 时才注册资源，
+    // 注册后再换会导致加载的路径没被注册 → 永远等不到 → 无限加载。
+    // 停用：在 Rebuild 回调里 `to_il2cpp_string` 会分配 il2cpp 对象、可能触发 GC，
+    // 而此刻 Rebuild 正持有裸指针 → 直接崩溃。改路径字符串这条路整体放弃。
 }
+
+/// 把一个 Il2CppString 里的角色编号从 `o` 换成 `t`。
+
+/// 按**字段名**替换路径对象里的字符串字段。不做任何内存扫描 ——
+/// 之前按 8 字节步长盲扫 + 类型校验时，校验挡不住野指针，进主页直接崩。
+
+
+
+
+
+
 
 type GetRaceDressIdFn = extern "C" fn(this: *mut Il2CppObject, is_apply_dress_change: bool, method: *mut std::ffi::c_void) -> i32;
 extern "C" fn GetRaceDressId(this: *mut Il2CppObject, _is_apply_dress_change: bool, method: *mut std::ffi::c_void) -> i32 {
@@ -477,6 +550,57 @@ extern "C" fn GetRaceDressId(this: *mut Il2CppObject, _is_apply_dress_change: bo
     ret
 }
 
+
+/// 模式2：从目标角色反查原角色
+fn mode2_origin(target: i32) -> Option<i32> {
+    let cfg = Hachimi::instance().config.load();
+    let rc = &cfg.replace_global_char;
+    if !rc.model_only() {
+        return None;
+    }
+    rc.data
+        .iter()
+        .find(|e| e.new_char_id == target && e.orig_char_id > 0)
+        .map(|e| e.orig_char_id)
+}
+
+/// 从配置里取 A -> B 的映射（仅模式2 生效）
+fn mode2_target(orig: i32) -> Option<i32> {
+    let cfg = Hachimi::instance().config.load();
+    let rc = &cfg.replace_global_char;
+    if !rc.model_only() {
+        return None;
+    }
+    rc.data
+        .iter()
+        .find(|e| e.orig_char_id == orig && e.new_char_id > 0)
+        .map(|e| e.new_char_id)
+}
+
+// ---- 模式2：建模后把 charaId 还原成原角色（数据层回到 A）----
+static ORIG_CREATE_MODEL: AtomicUsize = AtomicUsize::new(0);
+type CreateModelFn = extern "C" fn(*mut Il2CppObject) -> *mut Il2CppObject;
+
+extern "C" fn CreateModel_hook(char_info: *mut Il2CppObject) -> *mut Il2CppObject {
+    let orig: CreateModelFn = unsafe { std::mem::transmute(ORIG_CREATE_MODEL.load(Ordering::Relaxed)) };
+    let ret = orig(char_info);
+
+    // 模式2：模型已按目标角色建好（资源与注册一致），把 id 还原成原角色，
+    // 让后续 home/触摸/互动等按数据层查表的逻辑回到 A。
+    unsafe {
+        if Hachimi::instance().config.load().replace_global_char.model_only() && !CHARA_ID_FIELD.is_null() {
+            let b: i32 = get_field_value(char_info, CHARA_ID_FIELD);
+            if let Some(a) = mode2_origin(b) {
+                set_field_value(char_info, CHARA_ID_FIELD, &a);
+                static N: AtomicUsize = AtomicUsize::new(0);
+                if N.fetch_add(1, Ordering::Relaxed) < 6 {
+                    info!("[skin2] 建模完成，id 还原 {} -> {}（数据层走原角色）", b, a);
+                }
+            }
+        }
+    }
+    ret
+}
 fn init_character_build_info(umamusume: *const Il2CppImage) {
     get_class_or_return!(umamusume, Gallop, CharacterBuildInfo);
 
@@ -495,10 +619,46 @@ fn init_character_build_info(umamusume: *const Il2CppImage) {
         BUST_TYPE_FIELD = get_field_from_name(CharacterBuildInfo, c"_bustType");
         SKIN_TYPE_FIELD = get_field_from_name(CharacterBuildInfo, c"_skinType");
         SOCKS_TYPE_FIELD = get_field_from_name(CharacterBuildInfo, c"_socksType");
+        CHARA_PATH_INFO_FIELD = get_field_from_name(CharacterBuildInfo, c"_charaBuildPathInfo");
+
+        if let Ok(pi) = get_class(umamusume, c"Gallop", c"CharacterBuildPathInfo") {
+            CHARA_ARR_FIELDS = [
+                get_field_from_name(pi, c"HairTexturePathArray"),
+                get_field_from_name(pi, c"FaceTexturePathArray"),
+                get_field_from_name(pi, c"EyeTexturePathArray"),
+                get_field_from_name(pi, c"MayuTexturePathArray"),
+                get_field_from_name(pi, c"bodyTrackSuitSkinTexturePath"),
+                get_field_from_name(pi, c"bodyTrackSuitFrameTexturePath"),
+                get_field_from_name(pi, c"bodyTrackSuitZekkenTexturePath"),
+                get_field_from_name(pi, c"bodyTexturePath"),
+            ];
+        }
+        if let Ok(ci) = get_class(umamusume, c"Gallop", c"ClothBuildPathInfo") {
+            CLOTH_ARR_FIELDS = [
+                get_field_from_name(ci, c"headClothAssetPath"),
+                get_field_from_name(ci, c"BustClothAssetPath"),
+                get_field_from_name(ci, c"bodyClothAssetPath"),
+                get_field_from_name(ci, c"tailClothAssetPath"),
+            ];
+        }
+        CLOTH_PATH_INFO_FIELD = get_field_from_name(CharacterBuildInfo, c"_clothBuildPathInfo");
     }
 
     let CharacterBuildInfo_Rebuild_addr = get_method_addr(CharacterBuildInfo, c"Rebuild", 0);
     new_hook!(CharacterBuildInfo_Rebuild_addr, CharacterBuildInfo_Rebuild);
+
+    if let Ok(ml) = get_class(umamusume, c"Gallop", c"ModelLoader") {
+        let cm_addr = get_method_addr(ml, c"CreateModel", 1);
+        if cm_addr != 0 {
+            match Hachimi::instance().interceptor.hook(cm_addr, CreateModel_hook as *const () as usize) {
+                Ok(t) => { ORIG_CREATE_MODEL.store(t, Ordering::SeqCst); debug!("[skin2] hooked ModelLoader.CreateModel @ {:#x}", cm_addr); }
+                Err(e) => warn!("[cm] hook 失败: {}", e),
+            }
+        } else { warn!("[cm] CreateModel 地址为空"); }
+    } else { warn!("[cm] ModelLoader 类未找到"); }
+
+
+
 
 }
 
@@ -512,4 +672,9 @@ fn init_work_single_mode_chara_data(umamusume: *const Il2CppImage) {
 pub fn init(umamusume: *const Il2CppImage) {
     init_character_build_info(umamusume);
     init_work_single_mode_chara_data(umamusume);
+    if let Ok(pi) = get_class(umamusume, c"Gallop", c"CharacterBuildPathInfo") {
+        unsafe {
+        }
+        info!("[skin] CharacterBuildPathInfo prefab 字段已解析");
+    }
 }

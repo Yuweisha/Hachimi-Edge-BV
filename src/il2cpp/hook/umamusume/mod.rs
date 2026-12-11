@@ -210,6 +210,9 @@ pub mod LiveTimeController;
 pub mod HomeViewController;
 pub mod WorkDataManager;
 pub mod AssetManager;
+#[cfg(target_os = "windows")]
+pub mod LipsyncPath;
+
 pub mod WorkJukeboxData;
 pub mod JukeboxBgmSelector;
 pub mod JukeboxHomeTopUI;
@@ -407,6 +410,9 @@ pub fn init() {
     HomeViewController::init(image);
     WorkDataManager::init(image);
     AssetManager::init(image);
+    #[cfg(target_os = "windows")]
+    LipsyncPath::init(image);
+
     WorkJukeboxData::init(image);
     JukeboxBgmSelector::init(image);
     JukeboxHomeTopUI::init(image);

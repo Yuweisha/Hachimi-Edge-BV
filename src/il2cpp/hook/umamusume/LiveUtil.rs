@@ -42,7 +42,7 @@ extern "C" fn CreateSystemTextMotionBuildInfo(
     }
     let cfg = Hachimi::instance().config.load();
     let replace = &cfg.replace_global_char;
-    if !replace.enable || !replace.replace_motion {
+    if !replace.enable || !replace.motion_from_orig() {
         return result;
     }
 

@@ -7,7 +7,7 @@
 // 只替换路径里的 `chr{四位数}` 段，变体号原样保留 —— 变体对应动作档位
 // （胜负服/私服等），跟角色无关，不能一起改。
 //
-// 开关：config.replace_global_char.replace_motion（默认 true）
+// 开关：config.replace_global_char.keep_original_motion == false（动作整套跟目标角色）
 //
 // hook 点：
 //   CharacterBuildPathInfo.GetCharacterHeadModelFilePath 附近不方便，

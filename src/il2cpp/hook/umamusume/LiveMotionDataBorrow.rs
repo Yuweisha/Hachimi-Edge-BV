@@ -31,7 +31,7 @@
 // 三者合起来就是「模型用目标角色，其余全用原角色」。资源不需要额外预加载：
 // 路径指向原角色后，游戏的下载注册与加载流程会自己把原角色的 AB 拉进来。
 //
-// 开关：复用 `replace_motion`（语义 = 动作沿用原角色）。场景范围是全场景 ——
+// 开关：由 `keep_original_motion` 控制（语义 = 动作沿用原角色）。场景范围是全场景 ——
 // 只有 `chara_id` 命中配置的场景才会映射；Q 版（Mini，ctrl=13）例外，
 // 它用 `mchr/mbdy` 独立资源，借用普通角色的系统文本会错位。
 
@@ -67,7 +67,7 @@ static MISSES: AtomicI32 = AtomicI32::new(0);
 fn motion_source_chara_id(chara_id: i32) -> Option<i32> {
     let cfg = Hachimi::instance().config.load();
     let cr = &cfg.replace_global_char;
-    if !cr.enable || !cr.replace_motion {
+    if !cr.enable || !cr.motion_from_orig() {
         return None;
     }
     cr.data

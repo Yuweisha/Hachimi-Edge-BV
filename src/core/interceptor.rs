@@ -98,7 +98,12 @@ impl Interceptor {
 }
 
 macro_rules! get_orig_fn {
-    ($hook:ident, $type:tt) => (
-        unsafe { std::mem::transmute::<usize, $type>(crate::core::Hachimi::instance().interceptor.get_trampoline_addr($hook as *const () as usize)) }
-    )
+    ($hook:ident, $type:tt) => ({
+        let _tramp = crate::core::Hachimi::instance().interceptor.get_trampoline_addr($hook as *const () as usize);
+        if _tramp == 0 {
+            // 国服等环境里 hook 可能装失败；此处不能返回 0 直接调用（pc=0 崩溃）。
+            error!("get_orig_fn: no trampoline for {} (hook fn @{:#x})", stringify!($hook), $hook as *const () as usize);
+        }
+        unsafe { std::mem::transmute::<usize, $type>(_tramp) }
+    })
 }

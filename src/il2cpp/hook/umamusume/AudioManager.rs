@@ -1,4 +1,6 @@
 use std::sync::atomic::Ordering;
+use std::sync::atomic::AtomicUsize;
+
 use crate::{
     core::{Hachimi, captions, game::Region, gui, utils::{race_seek_seh, race_seek_stage}},
     il2cpp::{
@@ -245,6 +247,7 @@ extern "C" fn PlayInternal(this: *mut Il2CppObject, group: SoundGroup,
 
     let result = get_orig_fn!(PlayInternal, PlayInternalFn)(this, group, cue_info, play_param, stop_type);
 
+
     if group == SoundGroup::Voice && !cue_info.is_null() && Hachimi::instance().config.load().caption.caption_enable {
         let cue_sheet_ptr = unsafe { *cue_info }.CueSheetName;
         if !cue_sheet_ptr.is_null() {
@@ -303,6 +306,21 @@ type PrepareSongFn = extern "C" fn(this: *mut Il2CppObject, part: i32,
 extern "C" fn PrepareSong(this: *mut Il2CppObject, part: i32,
     cue_info: *mut RequestCueInfo, play_param: *mut Il2CppObject, stop_type: i32
 ) -> AudioPlayback_t {
+    // 实验开关：HACHIMI_ACB_DUP=1 时，把重复声部槽位指向独立 acb 句柄
+    let dup_on = std::env::var("HACHIMI_ACB_DUP").ok().as_deref() != Some("0");
+    if dup_on && !cue_info.is_null() {
+        let cur = cue_str(unsafe { *cue_info }.CueSheetName);
+        if cur.contains("snd_bgm_live_") && cur.contains("chara_") {
+            if let Some(dup) = crate::il2cpp::hook::Cute_Cri_Assembly::AcbDup::sheet_for_occurrence(&cur) {
+                let p = dup.to_il2cpp_string();
+                if !p.is_null() {
+                    debug!("[acbdup] 槽位改指 {} -> {}", cur, dup);
+                    unsafe { (*cue_info).CueSheetName = p; }
+                }
+            }
+        }
+    }
+
     if !cue_info.is_null() {
         let force = Hachimi::instance().config.load().replace_global_char.song_force_chara;
         let new_sheet = if force != 0 {
@@ -348,6 +366,7 @@ extern "C" fn AddCueSheetByCueName(this: *mut Il2CppObject,
     result
 }
 
+
 // public Boolean AddSongCueSheet(Int32, String[]) { }
 //
 //
@@ -366,26 +385,15 @@ extern "C" fn AddSongCueSheet(this: *mut Il2CppObject, music_id: i32,
             .collect()
     };
 
+
+    crate::il2cpp::hook::Cute_Cri_Assembly::AcbDup::reset_for_song();
+
     let (replaced, changed) = replaced_song_sheets(&names);
 
-    // 探针：打印每个声部槽位的 cue 名（原始 vs 替换后），定位「同角色多声部无声」
-    if std::env::var("HACHIMI_SONG_PROBE").ok().as_deref() != Some("0") {
-        info!("[song] AddSongCueSheet music_id={} 槽位数={}", music_id, names.len());
-        for (i, (o, r)) in names.iter().zip(replaced.iter()).enumerate() {
-            let flag = if o != r { " → " } else { "    " };
-            info!("[song]   [{}] {}{}{}", i, o, flag, if o != r { r.as_str() } else { "" });
-        }
-        // 替换后是否有重复
-        let mut seen = std::collections::HashMap::new();
-        for (i, r) in replaced.iter().enumerate() {
-            if let Some(prev) = seen.insert(r.clone(), i) {
-                warn!("[song]   ★ 槽位 {} 与 {} 的 cue 名重复: {}", prev, i, r);
-            }
-        }
-    }
-
     if changed == 0 {
-        return orig(this, music_id, sheets);
+        let ok = orig(this, music_id, sheets);
+        dup_duplicates(&names);
+        return ok;
     }
 
     let Ok(mscorlib) = get_assembly_image(c"mscorlib.dll") else { return orig(this, music_id, sheets) };
@@ -406,8 +414,40 @@ extern "C" fn AddSongCueSheet(this: *mut Il2CppObject, music_id: i32,
     }
 
     let ok = orig(this, music_id, array.this);
+    dup_duplicates(&names);
 
     ok
+}
+
+
+/// 对重复的 chara cue sheet 再注册一份同文件句柄（实验：绕开 ACB 级 selector 共享）
+fn dup_duplicates(names: &[String]) {
+    let mut seen = std::collections::HashMap::new();
+    for n in names {
+        if !n.contains("snd_bgm_live_") || !n.contains("chara_") {
+            continue;
+        }
+        if seen.insert(n.clone(), ()).is_some() {
+            continue; // 每个重复名只登记一次
+        }
+    }
+    // 统计出现次数 > 1 的名字
+    let mut counts = std::collections::HashMap::new();
+    for n in names {
+        if n.contains("snd_bgm_live_") && n.contains("chara_") {
+            *counts.entry(n.clone()).or_insert(0usize) += 1;
+        }
+    }
+    for (n, cnt) in counts {
+        if cnt > 1 {
+            let dups = crate::il2cpp::hook::Cute_Cri_Assembly::AcbDup::ensure_dups(&n, cnt - 1);
+            if dups.is_empty() {
+                debug!("[song] 重复声部 {} x{} 复制失败", n, cnt);
+            } else {
+                info!("[song] 重复声部 {} x{} -> 复制 {} 份独立句柄", n, cnt, dups.len());
+            }
+        }
+    }
 }
 
 ///
@@ -554,4 +594,5 @@ pub fn init(umamusume: *const Il2CppImage) {
             }
         }
     }
+
 }

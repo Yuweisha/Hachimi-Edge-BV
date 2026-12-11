@@ -45,15 +45,8 @@ fn map_to_orig(chara_id: i32) -> i32 {
         return chara_id;
     }
 
-    // 总开关：复用「同时替换动作」（`replace_motion`）。
-    //
-    // 语义正好对应：那个开关原先只管 MotionReplace 的路径改写（swap motion），
-    // 现在它同时控制「动作沿用原角色」这一族 hook。关掉 = 动作完全跟目标角色
-    // （缺资源就播不出来），打开 = 动作借用原角色。
-    if !cr.replace_motion {
-        return chara_id;
-    }
-
+    // 无条件映射回原角色：角色专属 clip 是按原角色制作的，目标角色没有，
+    // 请求目标角色只会在 LoadMotionClip 拿到 null（剧情里还会 GotoTitleOnError）。
     // 实验模式：不按控制器类型设场景白名单；所有场景只要命中配置的角色映射，
     // 就将动作归属 ID 映射回原角色。由 replace_motion 总开关整体关闭/恢复。
 

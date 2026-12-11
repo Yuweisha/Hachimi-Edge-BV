@@ -173,6 +173,19 @@ pub fn rewrite_cue_sheet(cue_sheet: *mut Il2CppString) -> Option<*mut Il2CppStri
         return None;
     }
 
+    // 只套皮：`_charaId` 是 B，把 cue sheet 换回原角色 A。
+    if !char_replace.data_layer() {
+        let entry = char_replace
+            .data
+            .iter()
+            .find(|e| e.new_char_id == chara_id && e.orig_char_id > 0)?;
+        if entry.orig_char_id == chara_id {
+            return None;
+        }
+        let new_sheet = resolve_target_sheet(&sheet, range, entry.orig_char_id)?;
+        return Some(new_sheet.to_il2cpp_string());
+    }
+
     let entry = char_replace
         .data
         .iter()
@@ -255,12 +268,28 @@ pub fn rewrite_cue_sheet_to(cue_sheet: *mut Il2CppString, chara_id: i32) -> Opti
     Some(new_ptr)
 }
 
+/// 「这个角色 ID 该按谁来查语音/台词」的映射。
+///
+/// ★ 只套皮模式（`skin_only`）必须原样返回 —— 这是全部调用方的统一开关：
+///   - `AudioManager` 改写 cue sheet（语音）
+///   - `LiveUtil` 音频/演唱者
+///   - `sql::get_text` 查 `character_system_text_dict`（台词文本）
+/// 三处都走这里，所以只要在这里挡住，语音和台词就都留在原角色身上。
 pub fn effective_char_id(chara_id: i32) -> i32 {
     let hachimi = Hachimi::instance();
     let config = hachimi.config.load();
     let char_replace = &config.replace_global_char;
     if !char_replace.enable {
         return chara_id;
+    }
+    // 只套皮：`_charaId` 是目标角色 B，语音/台词/口型要留在原角色 A。
+    if !char_replace.data_layer() {
+        return char_replace
+            .data
+            .iter()
+            .find(|e| e.new_char_id == chara_id && e.orig_char_id > 0)
+            .map(|e| e.orig_char_id)
+            .unwrap_or(chara_id);
     }
 
     char_replace
