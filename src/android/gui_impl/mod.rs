@@ -1,6 +1,7 @@
 use crate::il2cpp::hook::UnityEngine_CoreModule::{GraphicsDeviceType_Vulkan, SystemInfo};
 
 mod render_hook;
+pub mod overlay;
 pub mod input_hook;
 pub mod keymap;
 pub mod vulkan_hook;

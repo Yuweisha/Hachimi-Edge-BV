@@ -3,6 +3,11 @@ pub mod TextId;
 pub mod StoryRaceTextAsset;
 mod LyricsController;
 pub mod StoryTimelineData;
+pub mod StallWatchdog;
+pub mod StoryMotionPath;
+#[cfg(target_os = "windows")]
+pub mod ErrorSkip;
+pub mod LiveUnlock;
 pub mod StoryTimelineBlockData;
 pub mod StoryTimelineTrackData;
 pub mod StoryTimelineTextClipData;
@@ -55,7 +60,7 @@ mod CharacterNoteTopView;
 mod CharacterNoteTopViewController;
 mod ViewControllerBase;
 mod ButtonCommon;
-mod NowLoading;
+pub mod NowLoading;
 pub mod StoryTimelineController;
 mod DialogRaceOrientation;
 pub mod RaceDefine;
@@ -66,8 +71,24 @@ mod SaveDataManager;
 mod ApplicationSettingSaveLoader;
 mod LiveTheaterCharaSelect;
 mod LiveTheaterViewController;
+mod LiveTheaterUnlock;
+mod CharacterNoteUnlock;
+pub mod GachaBannerSuppress;
+pub mod MovieProbe;
+pub mod UiClicker;
+pub mod HttpResponseProbe;
+pub mod UiQueue;
+pub mod MpDecode;
+pub mod ObjDump;
+pub mod ChoiceReward;
+pub mod ClickProbe;
+pub mod InputInject;
 pub mod CySpringController;
 mod LiveUtil;
+/// Live 动作数据借用：hook `MasterCharacterSystemText.GetBySystemTextId`。
+/// 安卓上 il2cpp 静态方法带隐藏的 `MethodInfo*` 参数，hook 里必须透传，
+/// 否则加载到 100% 时在 memcpy 里 SIGSEGV（见该文件内的签名说明）。
+mod LiveMotionDataBorrow;
 pub mod MasterDataUtil;
 pub mod DialogCommonBase;
 pub mod DialogObject;
@@ -99,6 +120,13 @@ pub mod LiveTimelineKeyPostFilmDataList;
 pub mod LiveTimelineKeyCameraPositionData;
 mod LiveTimelineKeyCameraLookAtData;
 mod LiveTimelineKeyMultiCameraPositionData;
+pub(crate) mod CharacterBuildInfo;
+/// 模型组装 API 探针：依赖 GameAssembly.dll / kernel32，仅 Windows 编译。
+#[cfg(target_os = "windows")]
+pub mod ModelLoaderProbe;
+pub mod AssetCheck;
+pub mod MotionReplace;
+pub mod AssetCleanupGuard;
 mod CameraLookAt;
 pub mod LiveA2UController;
 pub mod LiveCameraCullingLayer_Helper;
@@ -203,6 +231,7 @@ pub fn init() {
     StoryRaceTextAsset::init(image);
     LyricsController::init(image);
     StoryTimelineData::init(image);
+    StoryMotionPath::init(image);
     StoryTimelineBlockData::init(image);
     StoryTimelineTrackData::init(image);
     StoryTimelineTextClipData::init(image);
@@ -252,8 +281,20 @@ pub fn init() {
     ApplicationSettingSaveLoader::init(image);
     LiveTheaterCharaSelect::init(image);
     LiveTheaterViewController::init(image);
+    LiveTheaterUnlock::init(image);
+                    CharacterNoteUnlock::init(image);
+    GachaBannerSuppress::init(image);
+    MovieProbe::init(image);
+    UiClicker::init(image);
+    #[cfg(not(target_os = "android"))]
+    ClickProbe::init(image);
+    #[cfg(not(target_os = "android"))]
+    InputInject::init();
+    #[cfg(not(target_os = "android"))]
+    HttpResponseProbe::init();
     CySpringController::init(image);
     LiveUtil::init(image);
+    LiveMotionDataBorrow::init(image);
     MasterDataUtil::init(image);
     DialogCommonBase::init(image);
     DialogObject::init(image);
@@ -267,6 +308,12 @@ pub fn init() {
     SceneManager::init(image);
     LowResolutionCamera::init(image);
     TapEffectController::init(image);
+    CharacterBuildInfo::init(image);
+    #[cfg(target_os = "windows")]
+    ModelLoaderProbe::init(image);     // 模型组装 API 探针
+    AssetCheck::init(image);
+    MotionReplace::init(image);       // 套动作替换
+    // AssetCleanupGuard::init(image);   // 已改为独立插件 assetcleanupguard.dll
 
     #[cfg(target_os = "windows")]
     {
@@ -370,4 +417,7 @@ pub fn init() {
     DownloadPathRegister::init(image);
     MasterDataManager::init(image);
     MasterItemExchangeTop::init(image);
+    #[cfg(target_os = "windows")]
+    ErrorSkip::init(image);
+    LiveUnlock::init(image);
 }

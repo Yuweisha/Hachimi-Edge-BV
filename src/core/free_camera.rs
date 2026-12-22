@@ -45,6 +45,7 @@ use crate::{
 };
 
 const LOOK_RADIUS: f32 = 5.0;
+
 const OVERLAY_FADE_IN: f32 = 0.18;
 const OVERLAY_HOLD: f32 = 1.6;
 const OVERLAY_FADE_OUT: f32 = 0.35;
@@ -349,6 +350,7 @@ pub enum CameraScene {
     None,
     Live,
     Race,
+    CutIn,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1092,17 +1094,22 @@ fn is_race_suppressed(config: &FreeCameraConfig) -> bool {
 
 pub fn is_game_input_capture_active() -> bool {
     let config = Hachimi::instance().config.load();
+    let scene = lock_state().scene;
+    // CutIn 只认 cutin_free_camera，不受全局开关影响。
+    if scene == CameraScene::CutIn {
+        return config.cutin_free_camera;
+    }
     if !config.free_camera.enabled {
         return false;
     }
 
-    match lock_state().scene {
+    match scene {
         CameraScene::Live => true,
         CameraScene::Race => {
             !is_race_suppressed(&config.free_camera)
                 && !RaceResultScene::is_active()
         }
-        CameraScene::None => false,
+        CameraScene::None | CameraScene::CutIn => false,
     }
 }
 
@@ -1196,6 +1203,14 @@ pub fn scene() -> CameraScene {
 
 pub fn is_scene_enabled(scene: CameraScene) -> bool {
     let config = Hachimi::instance().config.load();
+    // CutIn 是短时演出镜头：只受 cutin_free_camera 控制，
+    // 不因为全局 free_camera.enabled 关着就失效（否则特写镜头点不动）。
+    if scene == CameraScene::CutIn {
+        if !config.cutin_free_camera {
+            return false;
+        }
+        return lock_state().scene == CameraScene::CutIn;
+    }
     if !config.free_camera.enabled {
         return false;
     }
@@ -1206,6 +1221,58 @@ pub fn is_scene_enabled(scene: CameraScene) -> bool {
         return false;
     }
     lock_state().scene == scene
+}
+
+// ---- CutIn 特写镜头自由视角（本项目定制）----
+/// cutin 会话的初始化标志：每次进入新的 cutin 都要重置，
+/// 否则第二次特写会从上一次停下的机位开始（`ensure_cutin_start` 早退）。
+static CUTIN_START_READY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 首次进入本次 cutin 时，把相机摆到游戏当前位姿（否则会从世界原点开始）。
+pub fn ensure_cutin_start(pos: Vector3_t, rot: Quaternion_t) {
+    if CUTIN_START_READY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut state = lock_state();
+    state.camera_pos = Vec3::from(pos);
+    let q = Quat::from_quaternion(rot);
+    state.camera_rotation = Some(q);
+
+    // 必须同时把 yaw/pitch 从游戏相机的朝向反解出来，
+    // 否则任何一次视角输入都会用默认 yaw/pitch 把视线拉回世界 -Z。
+    // update_look_from_angles 的正向是：
+    //   forward = (sin(yaw)cos(pitch), sin(pitch), -cos(yaw)cos(pitch))
+    // 反解即 pitch = asin(f.y)、yaw = atan2(f.x, -f.z)。
+    // Unity 相机的本地前方是 +Z，这里必须用 +Z 取世界前向。
+    let fwd = q.rotate_vec(Vec3::new(0.0, 0.0, 1.0)).normalized();
+    let pitch = fwd.y.clamp(-1.0, 1.0).asin().to_degrees();
+    let yaw = fwd.x.atan2(-fwd.z).to_degrees();
+    state.yaw = yaw;
+    state.pitch = pitch;
+    state.camera_look_at = state.camera_pos + fwd * LOOK_RADIUS;
+    state.live_fov = state.live_fov.max(30.0);
+}
+
+/// cutin 自由视角的驱动入口。只走 `cutin_free_camera`，不改全局配置。
+pub fn tick_cutin() {
+    let config = Hachimi::instance().config.load();
+    if !config.cutin_free_camera {
+        return;
+    }
+    tick();
+}
+
+pub fn begin_cutin_scene() {
+    let config = Hachimi::instance().config.load();
+    let mut state = lock_state();
+    if state.scene == CameraScene::CutIn {
+        return;
+    }
+    state.scene = CameraScene::CutIn;
+    state.reset_with_config(&config.free_camera);
+    state.last_tick = Instant::now();
+    CUTIN_START_READY.store(false, Ordering::Release);
 }
 
 pub fn mode() -> FreeCameraMode {
@@ -1278,6 +1345,7 @@ pub fn fov_for_scene(scene: CameraScene) -> Option<f32> {
 
     let state = lock_state();
     Some(match scene {
+        CameraScene::CutIn => state.live_fov,
         CameraScene::Live => state.live_fov,
         CameraScene::Race => state.race_fov,
         CameraScene::None => return None,
@@ -2005,7 +2073,7 @@ fn set_key_flag(state: &mut KeyState, key: RawKeybind, pressed: bool, kb: &FreeC
 
 pub fn wants_input_capture() -> bool {
     let config = Hachimi::instance().config.load();
-    if !config.free_camera.enabled {
+    if !config.free_camera.enabled && !config.cutin_free_camera {
         return false;
     }
 
@@ -2156,7 +2224,7 @@ pub fn is_android_touch_controls_enabled() -> bool {
         CameraScene::Race => {
             is_race_running() && !RaceResultScene::is_active()
         }
-        CameraScene::None => false,
+        CameraScene::None | CameraScene::CutIn => false,
     }
 }
 
@@ -2308,7 +2376,7 @@ pub fn on_mouse_button(right_down: bool) {
 
 pub fn on_mouse_delta(dx: f32, dy: f32) {
     let config = Hachimi::instance().config.load();
-    if !config.free_camera.enabled {
+    if !config.free_camera.enabled && !config.cutin_free_camera {
         return;
     }
 
@@ -2371,24 +2439,28 @@ pub fn on_mouse_wheel(delta: i16) {
 }
 
 pub fn tick() {
-    let config = Hachimi::instance().config.load();
-    let config = &config.free_camera;
+    let cfg = Hachimi::instance().config.load();
+    let config = &cfg.free_camera;
+    // CutIn 特写镜头不走全局开关，只受 cutin_free_camera 控制。
+    let cutin_free = cfg.cutin_free_camera;
     let mut state = STATE.lock().unwrap();
+    let in_cutin = state.scene == CameraScene::CutIn;
+    let enabled = config.enabled || (in_cutin && cutin_free);
 
     if RELOAD_CONFIG_REQUESTED.swap(false, Ordering::AcqRel) ||
-        (config.enabled && !state.last_enabled) ||
+        (enabled && !state.last_enabled) ||
         config.mode != state.last_config_mode
     {
         state.reset_with_config(config);
     }
-    state.last_enabled = config.enabled;
-    if !config.enabled {
+    state.last_enabled = enabled;
+    if !enabled {
         state.set_right_mouse_down(false);
         #[cfg(target_os = "android")]
         sensor::deactivate();
         return;
     }
-    if !matches!(state.scene, CameraScene::Live | CameraScene::Race) {
+    if !matches!(state.scene, CameraScene::Live | CameraScene::Race | CameraScene::CutIn) {
         state.set_right_mouse_down(false);
         #[cfg(target_os = "android")]
         sensor::deactivate();
@@ -2679,7 +2751,8 @@ fn adjust_follow_offset_y_locked(state: &mut FreeCameraState, value: f32) {
 
 fn change_fov_locked(state: &mut FreeCameraState, value: f32) {
     match state.scene {
-        CameraScene::Live => state.live_fov = (state.live_fov + value).clamp(1.0, 120.0),
+        CameraScene::Live | CameraScene::CutIn =>
+            state.live_fov = (state.live_fov + value).clamp(1.0, 120.0),
         CameraScene::Race => state.race_fov = (state.race_fov + value).clamp(1.0, 120.0),
         CameraScene::None => (),
     }
