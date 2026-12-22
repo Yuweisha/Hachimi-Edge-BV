@@ -849,7 +849,9 @@ impl GlobalCharReplaceConfig {
 
     /// 动作是否沿用原角色：显式开关，或模式2（只换模型时动作必然跟 A）
     pub fn motion_from_orig(&self) -> bool {
-        self.keep_original_motion || self.model_only()
+        // 仅模式1（数据层=目标角色）需要“借原角色动作/台词”；
+        // 模式2 的 _charaId 已还原成原角色，再做全局 B→A 映射会污染真 B 本体。
+        self.data_layer() && self.keep_original_motion
     }
 }
 

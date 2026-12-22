@@ -462,6 +462,14 @@ extern "C" fn CharacterBuildInfo_Rebuild(this: *mut Il2CppObject, method: *mut s
                 replace_char_controller(&mut chara_id, &mut dress_id, &mut head_model_sub_id, controller_type, false)
             };
             if replaced {
+                if let Some((a, _)) = skin2 {
+                    if let Ok(mut g) = RESTORE_TO.lock() {
+                        g.get_or_insert_with(std::collections::HashMap::new)
+                            .insert(this as usize, a);
+                    }
+                }
+            }
+            if replaced {
                 set_field_value(this, CHARA_ID_FIELD, &chara_id);
                 set_field_value(this, DRESS_ID_FIELD, &dress_id);
                 set_field_value(this, HEAD_MODEL_SUB_ID_FIELD, &head_model_sub_id);
@@ -579,6 +587,9 @@ fn mode2_target(orig: i32) -> Option<i32> {
 
 // ---- 模式2：建模后把 charaId 还原成原角色（数据层回到 A）----
 static ORIG_CREATE_MODEL: AtomicUsize = AtomicUsize::new(0);
+/// 确实被替换过的 buildInfo 指针 -> 建模完成后要还原的原角色
+static RESTORE_TO: std::sync::Mutex<Option<std::collections::HashMap<usize, i32>>> =
+    std::sync::Mutex::new(None);
 type CreateModelFn = extern "C" fn(*mut Il2CppObject) -> *mut Il2CppObject;
 
 extern "C" fn CreateModel_hook(char_info: *mut Il2CppObject) -> *mut Il2CppObject {
@@ -588,9 +599,15 @@ extern "C" fn CreateModel_hook(char_info: *mut Il2CppObject) -> *mut Il2CppObjec
     // 模式2：模型已按目标角色建好（资源与注册一致），把 id 还原成原角色，
     // 让后续 home/触摸/互动等按数据层查表的逻辑回到 A。
     unsafe {
-        if Hachimi::instance().config.load().replace_global_char.model_only() && !CHARA_ID_FIELD.is_null() {
-            let b: i32 = get_field_value(char_info, CHARA_ID_FIELD);
-            if let Some(a) = mode2_origin(b) {
+        // 只还原「确实被替换过」的 buildInfo（Rebuild 里登记）。
+        // 不能按 new_char_id 反查：真正的目标角色本体也会被误还原成原角色（污染其语音/动作）。
+        let explicit = RESTORE_TO
+            .lock()
+            .ok()
+            .and_then(|mut g| g.as_mut().and_then(|m| m.remove(&(char_info as usize))));
+        if let Some(a) = explicit {
+            if !CHARA_ID_FIELD.is_null() {
+                let b: i32 = get_field_value(char_info, CHARA_ID_FIELD);
                 set_field_value(char_info, CHARA_ID_FIELD, &a);
                 static N: AtomicUsize = AtomicUsize::new(0);
                 if N.fetch_add(1, Ordering::Relaxed) < 6 {

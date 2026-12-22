@@ -41,7 +41,7 @@ static LOGGED: AtomicUsize = AtomicUsize::new(0);
 fn map_to_orig(chara_id: i32) -> i32 {
     let cfg = Hachimi::instance().config.load();
     let cr = &cfg.replace_global_char;
-    if !cr.enable {
+    if !cr.enable || !cr.data_layer() {
         return chara_id;
     }
 

@@ -173,17 +173,10 @@ pub fn rewrite_cue_sheet(cue_sheet: *mut Il2CppString) -> Option<*mut Il2CppStri
         return None;
     }
 
-    // 只套皮：`_charaId` 是 B，把 cue sheet 换回原角色 A。
+    // 模式2（只套皮）：_charaId 在 CreateModel 之后已还原成原角色，
+    // 这里若再全局把 B→A 会把真正的 B 本体也改掉（污染）。
     if !char_replace.data_layer() {
-        let entry = char_replace
-            .data
-            .iter()
-            .find(|e| e.new_char_id == chara_id && e.orig_char_id > 0)?;
-        if entry.orig_char_id == chara_id {
-            return None;
-        }
-        let new_sheet = resolve_target_sheet(&sheet, range, entry.orig_char_id)?;
-        return Some(new_sheet.to_il2cpp_string());
+        return None;
     }
 
     let entry = char_replace
@@ -282,14 +275,9 @@ pub fn effective_char_id(chara_id: i32) -> i32 {
     if !char_replace.enable {
         return chara_id;
     }
-    // 只套皮：`_charaId` 是目标角色 B，语音/台词/口型要留在原角色 A。
+    // 模式2：不再全局 B→A（会污染真正的 B 本体）
     if !char_replace.data_layer() {
-        return char_replace
-            .data
-            .iter()
-            .find(|e| e.new_char_id == chara_id && e.orig_char_id > 0)
-            .map(|e| e.orig_char_id)
-            .unwrap_or(chara_id);
+        return chara_id;
     }
 
     char_replace

@@ -38,6 +38,10 @@ fn to_string(p: *mut Il2CppString) -> String {
 
 /// 把「替换目标角色」映射回原角色。未命中返回 None。
 fn map_to_orig(chara_id: i32) -> Option<i32> {
+    if !Hachimi::instance().config.load().replace_global_char.data_layer() {
+        return None;
+    }
+
     let cfg = Hachimi::instance().config.load();
     let cr = &cfg.replace_global_char;
     if !cr.enable {
