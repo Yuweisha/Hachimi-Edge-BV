@@ -14,7 +14,10 @@ pub static BACK_BUTTON_PRESSED: AtomicBool = AtomicBool::new(false);
 pub static IS_IME_VISIBLE: AtomicBool = AtomicBool::new(false);
 
 pub fn set_keyboard_visible(visible: bool) {
-    let vm = java_vm().expect("JavaVM not initialized");
+    let Some(vm) = java_vm() else {
+        warn!("set_keyboard_visible: JavaVM not initialized, skipped");
+        return;
+    };
     let mut env = vm.attach_current_thread().expect("Failed to attach thread");
 
     let result = (|| -> jni::errors::Result<()> {
@@ -234,7 +237,10 @@ pub fn get_screen_dimensions(mut env: JNIEnv) -> (i32, i32) {
 }
 
 pub fn set_audio_capture_policy_all() {
-    let vm = java_vm().expect("JavaVM not initialized");
+    let Some(vm) = java_vm() else {
+        warn!("set_audio_capture_policy_all: JavaVM not initialized, skipped");
+        return;
+    };
     let mut env = vm.attach_current_thread().expect("Failed to attach thread");
 
     let result = (|| -> jni::errors::Result<()> {
@@ -284,7 +290,10 @@ pub fn get_game_dir() -> PathBuf {
 }
 
 pub fn get_available_disk_space() -> Option<u64> {
-    let vm = java_vm().expect("JavaVM not initialized");
+    let Some(vm) = java_vm() else {
+        warn!("get_available_disk_space: JavaVM not initialized, skipped");
+        return None;
+    };
     let mut env = vm.attach_current_thread().expect("Failed to attach thread");
 
     let result = (|| -> jni::errors::Result<u64> {
@@ -309,7 +318,10 @@ pub fn get_available_disk_space() -> Option<u64> {
     }
 }
 pub fn set_clipboard_text(text: &str) -> bool {
-    let vm = java_vm().expect("JavaVM not initialized");
+    let Some(vm) = java_vm() else {
+        warn!("set_clipboard_text: JavaVM not initialized, skipped");
+        return false;
+    };
     let mut env = vm.attach_current_thread().expect("Failed to attach thread");
 
     let result = (|| -> jni::errors::Result<()> {

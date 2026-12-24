@@ -18,6 +18,13 @@ pub(crate) fn java_vm() -> Option<&'static JavaVM> {
     JAVA_VM.get()
 }
 
+/// Zygisk 路径没有 JNI_OnLoad，需要在 post_app_specialize 手动登记 JavaVM。
+/// 否则 java_vm() 永远返回 None，on_game_initialized 里
+/// set_audio_capture_policy_all() 的 expect() 会 panic → SIGABRT。
+pub(crate) fn set_java_vm(vm: JavaVM) {
+    let _ = JAVA_VM.set(vm);
+}
+
 #[allow(non_snake_case)]
 #[no_mangle]
 pub extern "C" fn JNI_OnLoad(vm: JavaVM, reserved: *mut c_void) -> jint {

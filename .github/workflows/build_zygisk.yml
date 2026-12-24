@@ -1,0 +1,188 @@
+name: Build Zygisk Module
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "模块版本号（留空则取 Cargo.toml 的 version）"
+        required: false
+  push:
+    tags:
+      - "v*"
+      - "zg*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-zygisk:
+    name: Build Zygisk (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: arm64-v8a
+            target: aarch64-linux-android
+            abi: arm64-v8a
+          - name: armeabi-v7a
+            target: armv7-linux-androideabi
+            abi: armeabi-v7a
+          - name: x86_64
+            target: x86_64-linux-android
+            abi: x86_64
+          - name: x86
+            target: i686-linux-android
+            abi: x86
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> build
+          prefix-key: zygisk-${{ matrix.target }}
+
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r28b
+          add-to-path: false
+
+      # 与 create_release.yml 一致：egui 需要打补丁才能编安卓
+      - name: Patch egui
+        run: |
+          pushd ..
+          git clone --depth 1 --revision 44cdd653e2317d300fb8a6c9c36b03f23991e803 https://github.com/emilk/egui.git
+          cd egui
+          sed -i 's/ui.set_min_width(ui.available_width());/\/\/ ui.set_min_width(ui.available_width());/' crates/egui/src/containers/combo_box.rs
+          popd
+          {
+            echo ""
+            echo "egui = { path = '../egui/crates/egui' }"
+            echo "egui_extras = { path = '../egui/crates/egui_extras' }"
+          } >> Cargo.toml
+
+      - name: Build libhachimi.so (${{ matrix.abi }})
+        continue-on-error: ${{ matrix.abi == 'armeabi-v7a' || matrix.abi == 'x86' }}
+        env:
+          ANDROID_NDK_ROOT: ${{ steps.ndk.outputs.ndk-path }}
+          HACHIMI_IGNORE_DIRTY: "true"
+        run: |
+          set -euo pipefail
+
+          TOOLCHAIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64"
+          SYSROOT="$TOOLCHAIN/sysroot"
+
+          case "${{ matrix.target }}" in
+            aarch64-linux-android)   CLANG=aarch64-linux-android24-clang   ;;
+            armv7-linux-androideabi) CLANG=armv7a-linux-androideabi24-clang ;;
+            x86_64-linux-android)    CLANG=x86_64-linux-android24-clang    ;;
+            i686-linux-android)      CLANG=i686-linux-android24-clang      ;;
+          esac
+
+          TARGET="${{ matrix.target }}"
+          TARGET_UPPER=$(echo "$TARGET" | tr 'a-z-' 'A-Z_')
+          TARGET_ENV=${TARGET//-/_}
+
+          export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$SYSROOT"
+          export "CC_${TARGET_ENV}=$TOOLCHAIN/bin/$CLANG"
+          export "CXX_${TARGET_ENV}=$TOOLCHAIN/bin/${CLANG}++"
+          export "AR_${TARGET_ENV}=$TOOLCHAIN/bin/llvm-ar"
+          export "CARGO_TARGET_${TARGET_UPPER}_LINKER=$TOOLCHAIN/bin/$CLANG"
+          export RUSTFLAGS="-C link-args=-static-libstdc++ -C link-args=-lc++abi"
+
+          cargo build --target "$TARGET" --target-dir build --release
+
+          mkdir -p out
+          cp "build/$TARGET/release/libhachimi.so" "out/libhachimi.so"
+          ls -l out/libhachimi.so
+
+      - name: Upload ${{ matrix.abi }} artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: zygisk-${{ matrix.abi }}
+          path: out/libhachimi.so
+
+  package-module:
+    name: Package Magisk/KernelSU Module
+    needs: build-zygisk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v6
+        with:
+          path: artifacts
+
+      - name: Assemble module zip
+        run: |
+          set -euo pipefail
+
+          VERSION="${{ github.event.inputs.version }}"
+          if [ -z "$VERSION" ]; then
+            VERSION=$(awk '/^\[package\]/{flag=1} flag && /^version/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+          MOD=module
+          rm -rf "$MOD"
+          mkdir -p "$MOD/zygisk" "$MOD/META-INF/com/google/android"
+          cp packaging/zygisk/META-INF/com/google/android/update-binary  "$MOD/META-INF/com/google/android/"
+          cp packaging/zygisk/META-INF/com/google/android/updater-script "$MOD/META-INF/com/google/android/"
+          cp packaging/zygisk/verify.sh   "$MOD/verify.sh"
+          cp packaging/zygisk/customize.sh "$MOD/customize.sh"
+
+          # zygisk 目录布局：armeabi-v7a.so / arm64-v8a.so / x86.so / x86_64.so
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            src="artifacts/zygisk-$abi/libhachimi.so"
+            if [ -f "$src" ]; then
+              cp "$src" "$MOD/zygisk/$abi.so"
+              echo "  packed $abi"
+            else
+              echo "  ::warning::缺少 $abi 构建产物，跳过"
+            fi
+          done
+          # 至少要有一个 64 位产物
+          [ -f "$MOD/zygisk/arm64-v8a.so" ] || { echo "::error::arm64-v8a 缺失，无法打包"; exit 1; }
+
+          VERSION_CODE=$(echo "$VERSION" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')
+
+          cat > "$MOD/module.prop" <<EOF
+          id=hachimi-edge-bv
+          name=Hachimi Edge-BV
+          version=v$VERSION
+          versionCode=$VERSION_CODE
+          author=Yuweisha
+          description=Hachimi Edge (BV) Zygisk 模块 — 赛马娘多地区/国服支持
+          EOF
+
+          # 生成 sha256：verify.sh 用 (echo "<hash>  <file_path>" | sha256sum -c)，只看 hash 部分
+          cd "$MOD"
+          for f in module.prop customize.sh verify.sh zygisk/*.so; do
+            sha256sum "$f" | awk '{print $1}' > "$f.sha256"
+          done
+          cd ..
+
+          ZIP="hachimi-edge-bv-zygisk-v$VERSION.zip"
+          (cd "$MOD" && zip -r9 "../$ZIP" . -x '*.sha256~') > /dev/null
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+          ls -lh "$ZIP"
+
+      - name: Upload module zip
+        uses: actions/upload-artifact@v7
+        with:
+          name: zygisk-module
+          path: hachimi-edge-bv-zygisk-v*.zip
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          files: hachimi-edge-bv-zygisk-v*.zip
+          fail_on_unmatched_files: false

@@ -916,11 +916,24 @@ impl SelectQueryState for CharacterSystemTextQuery {
 
         if let Some(character_id) = self.character_id.int_value {
             if let Some(voice_id) = self.voice_id.value_or_try_get_int(query) {
-                return Hachimi::instance().localized_data.load()
+                let effective_id = crate::core::voice_replace::effective_char_id(character_id);
+
+                let localized = Hachimi::instance().localized_data.load();
+                if let Some(translated) = localized
                     .character_system_text_dict
-                    .get(&character_id)
-                    .map(|c| c.get(&voice_id).map(|s| s.to_il2cpp_string()))
-                    .unwrap_or_default()
+                    .get(&effective_id)
+                    .and_then(|c| c.get(&voice_id))
+                {
+                    return Some(translated.to_il2cpp_string());
+                }
+
+                if effective_id != character_id {
+                    if let Some(text) = crate::core::voice_replace::text_for(effective_id, voice_id) {
+                        return Some(text);
+                    }
+                }
+
+                return None;
             }
         }
 
@@ -1001,7 +1014,6 @@ impl SelectQueryState for RaceJikkyoMessageQuery {
         None
     }
 }
-
 
 // sqlparser extensions
 pub trait SelectExt {
@@ -1185,12 +1197,343 @@ fn get_single_column_int(sql: &str) -> Vec<i32> {
     items
 }
 
+/// 读第一行的前 n 列（int）。
+/// 用于 chara_data 这种一次要拿多个字段的表。
+fn get_first_row_ints(sql: &str, n: usize) -> Vec<i32> {
+    let mut out = Vec::with_capacity(n);
+    let db_path = get_masterdb_path();
+    let conn = Connection::new();
+    if Connection::Open(conn, db_path.to_il2cpp_string(), std::ptr::null_mut(), std::ptr::null_mut(), 0) {
+        let query = Connection::Query(conn, sql.to_il2cpp_string());
+        if !query.is_null() {
+            if Query::Step(query) {
+                for i in 0..n {
+                    out.push(Query::GetInt(query, i as i32));
+                }
+            }
+            Query::Dispose(query);
+        }
+        Connection::CloseDB(conn);
+    }
+    out
+}
+
+/// 查 chara_type 表：角色在某个场景/切分下的动作 type 号。
+/// 动作资源按 type 分包（3d/motion/{用途}/body/type{NN}），目标角色缺原角色
+/// 那几档 type 时装配会卡住，所以替换后要按目标角色自己的 type 走。
+pub fn get_chara_motion_type(chara_id: i32, scene: i32, cut: i32) -> Option<i32> {
+    let sql = format!(
+        "SELECT value FROM chara_type WHERE chara_id={} AND target_scene={} AND target_cut={} LIMIT 1",
+        chara_id, scene, cut
+    );
+    get_single_column_int(&sql).first().copied()
+}
+
+/// 取角色的体型参数：(height, bust, skin, socks, scale, shape)
+///
+/// 这些字段决定模型的身体比例、胸围、肤色、袜子类型。
+/// 替换角色时如果不同步，就会出现「角色 ID 换了但身体还是原来那个人的比例」——
+/// 表现为模型明显不对/穿模。实测 1002 (height=1, skin=1, socks=6)
+/// vs 9047 (height=2, bust=2) 差异明显。
+pub fn get_chara_body_shape(chara_id: i32) -> Option<(i32, i32, i32, i32, i32, i32)> {
+    let sql = format!(
+        "SELECT height, bust, skin, socks, scale, shape FROM chara_data WHERE id={} LIMIT 1",
+        chara_id
+    );
+    let cols = get_first_row_ints(&sql, 6);
+    if cols.len() >= 6 {
+        Some((cols[0], cols[1], cols[2], cols[3], cols[4], cols[5]))
+    } else {
+        None
+    }
+}
+
+
+/// 角色拥有的第一张卡（`card_data.id`，没有则 0）。
+///
+/// 比赛结果演出按「当前使用的卡」加载 `res_crd{charaId}{cardNo}_001`：
+/// 数据层替换角色后仍沿用原卡号，目标角色多半没有那个卡号 → 演出死等。
+/// 把 `_cardId` 设成目标角色自己存在的卡，路径就一定有。
+static FIRST_CARD_CACHE: Lazy<RwLock<FnvHashMap<i32, i32>>> = Lazy::new(|| RwLock::new(FnvHashMap::default()));
+
+pub fn get_first_card_id(chara_id: i32) -> i32 {
+    if let Some(v) = FIRST_CARD_CACHE.read().unwrap().get(&chara_id) {
+        return *v;
+    }
+    let sql = format!(
+        "SELECT id FROM card_data WHERE chara_id={} ORDER BY id LIMIT 1",
+        chara_id
+    );
+    let cols = get_first_row_ints(&sql, 1);
+    let id = cols.first().copied().unwrap_or(0);
+    if id > 0 {
+        FIRST_CARD_CACHE.write().unwrap().insert(chara_id, id);
+    }
+    id
+}
+
 pub fn get_all_chara_ids() -> Vec<i32> {
     get_single_column_int("SELECT id FROM chara_data")
 }
 
 pub fn get_all_dress_ids() -> Vec<i32> {
     get_single_column_int("SELECT id FROM dress_data")
+}
+
+/// Per-dress data needed for global character replacement:
+/// the head model id and whether the dress has a mini character model.
+#[derive(Clone, Copy, Default)]
+pub struct DressInfo {
+    pub head_sub_id: i32,
+    pub have_mini: bool,
+    pub body_type: i32,
+    pub general_purpose: bool,
+    /// Which character the dress belongs to. Universal dresses (the gym
+    /// uniform, school uniform and friends) carry 0 and suit anyone.
+    pub chara_id: i32
+}
+
+static DRESS_INFO_CACHE: Lazy<RwLock<Option<FnvHashMap<i32, DressInfo>>>> = Lazy::new(|| RwLock::new(None));
+
+fn load_dress_info() -> FnvHashMap<i32, DressInfo> {
+    let mut items = FnvHashMap::default();
+    let db_path = get_masterdb_path();
+    let conn = Connection::new();
+
+    if Connection::Open(conn, db_path.to_il2cpp_string(), ptr::null_mut(), ptr::null_mut(), 0) {
+        let query = Connection::Query(conn, "SELECT id, head_sub_id, have_mini, chara_id, body_type, general_purpose FROM dress_data".to_il2cpp_string());
+        if !query.is_null() {
+            while Query::Step(query) {
+                items.insert(Query::GetInt(query, 0), DressInfo {
+                    head_sub_id: Query::GetInt(query, 1),
+                    have_mini: Query::GetInt(query, 2) != 0,
+                    chara_id: Query::GetInt(query, 3),
+                    body_type: Query::GetInt(query, 4),
+                    general_purpose: Query::GetInt(query, 5) != 0
+                });
+            }
+            Query::Dispose(query);
+        }
+        Connection::CloseDB(conn);
+    }
+
+    items
+}
+
+static DRESS_INFO_READY: AtomicBool = AtomicBool::new(false);
+
+/// Whether the dress table has been loaded.
+///
+/// The load must not happen on first use from inside a game callback: opening
+/// SQLite while the game is walking its own objects deadlocks (same failure
+/// mode as the caption cache).
+pub fn is_dress_info_ready() -> bool {
+    DRESS_INFO_READY.load(Ordering::Acquire)
+}
+
+/// Loads the dress table ahead of time, from the main thread and outside any
+/// game callback. Returns false when the master database is not up yet, in
+/// which case the caller should try again later.
+pub fn preload_dress_info() -> bool {
+    let items = load_dress_info();
+    if items.is_empty() {
+        return false;
+    }
+    *DRESS_INFO_CACHE.write().unwrap() = Some(items);
+    DRESS_INFO_READY.store(true, Ordering::Release);
+    true
+}
+
+/// Looks up `dress_data` for the given dress id, loading and caching the whole
+/// table on first use.
+pub fn get_dress_info(dress_id: i32) -> Option<DressInfo> {
+    {
+        let cache = DRESS_INFO_CACHE.read().unwrap();
+        if let Some(items) = cache.as_ref() {
+            return items.get(&dress_id).copied();
+        }
+    }
+
+    let items = load_dress_info();
+    let info = items.get(&dress_id).copied();
+    let loaded = !items.is_empty();
+    *DRESS_INFO_CACHE.write().unwrap() = Some(items);
+    if loaded {
+        DRESS_INFO_READY.store(true, Ordering::Release);
+    }
+    info
+}
+
+pub fn get_head_id_from_dress_id(dress_id: i32) -> i32 {
+    get_dress_info(dress_id).map(|info| info.head_sub_id).unwrap_or(0)
+}
+
+/// Which character a dress belongs to; 0 for the universal ones.
+pub fn is_general_purpose_dress(dress_id: i32) -> bool {
+    DRESS_INFO_CACHE.read().unwrap().as_ref()
+        .and_then(|m| m.get(&dress_id))
+        .map(|d| d.general_purpose)
+        .unwrap_or(false)
+}
+
+pub fn get_body_type_from_dress_id(dress_id: i32) -> i32 {
+    DRESS_INFO_CACHE.read().unwrap().as_ref()
+        .and_then(|m| m.get(&dress_id))
+        .map(|d| d.body_type)
+        .unwrap_or(0)
+}
+
+pub fn get_default_body_type(chara_id: i32) -> i32 {
+    get_body_type_from_dress_id(chara_id * 100 + 1)
+}
+
+pub fn get_dress_chara_id(dress_id: i32) -> i32 {
+    get_dress_info(dress_id).map(|info| info.chara_id).unwrap_or(0)
+}
+
+pub fn get_dress_have_mini(dress_id: i32) -> bool {
+    get_dress_info(dress_id).map(|info| info.have_mini).unwrap_or(false)
+}
+
+
+
+static CHARA_LAST_YEAR_CACHE: Lazy<RwLock<Option<FnvHashMap<i32, i32>>>> = Lazy::new(|| RwLock::new(None));
+static CHARA_LAST_YEAR_READY: AtomicBool = AtomicBool::new(false);
+
+fn load_chara_last_year() -> FnvHashMap<i32, i32> {
+    let mut items = FnvHashMap::default();
+    let db_path = get_masterdb_path();
+    let conn = Connection::new();
+
+    if Connection::Open(conn, db_path.to_il2cpp_string(), ptr::null_mut(), ptr::null_mut(), 0) {
+        // ★ 排除「尚未实装」的角色：它们的 start_date 是 2050 占位时间戳（2524575600），
+        //   但 last_year 可能是正常年份（如 1075/1101/1126/1128/1138/1139/1140/
+        //   1142/1146/1148/2004 这 11 个），只看 last_year 会误判成可用。
+        //   这些角色没有图标资源，替换过去会让按钮静默失效。
+        let query = Connection::Query(
+            conn,
+            "SELECT id, last_year FROM chara_data WHERE start_date < 2524575600"
+                .to_il2cpp_string(),
+        );
+        if !query.is_null() {
+            while Query::Step(query) {
+                items.insert(Query::GetInt(query, 0), Query::GetInt(query, 1));
+            }
+            Query::Dispose(query);
+        }
+        Connection::CloseDB(conn);
+    }
+
+    items
+}
+
+pub fn is_chara_data_ready() -> bool {
+    CHARA_LAST_YEAR_READY.load(Ordering::Acquire)
+}
+
+pub fn preload_chara_data() -> bool {
+    let items = load_chara_last_year();
+    if items.is_empty() {
+        return false;
+    }
+    *CHARA_LAST_YEAR_CACHE.write().unwrap() = Some(items);
+    CHARA_LAST_YEAR_READY.store(true, Ordering::Release);
+    true
+}
+
+pub fn is_playable_chara(chara_id: i32) -> bool {
+    // ★ 纯静态判定，不查数据库。
+    //
+    //   之前试过两次运行时查表，都有问题：
+    //     1. 只读缓存 → 缓存由 `chara_table_ready()` 在主线程异步填充，
+    //        但资源层（`remap_cutscene_char_asset`）从不调它，缓存永远是 None，
+    //        所有角色都被判成不可用，替换全失效。
+    //     2. 改成懒加载同步查表 → 在资源加载线程里调 il2cpp 的 SQLite 封装，
+    //        直接卡死在 `get_masterdb_path`，游戏卡角色加载。
+    //
+    //   现在硬编码可用区间（从 master.mdb 导出，174 个角色里 135 个可用）：
+    //     所有 2000 段和 9000 段（NPC / 未实装）的 `start_date` 都是
+    //     2050 占位时间戳，一律没有图标和 petit 资源。
+    //
+    //   区间来源：`SELECT id FROM chara_data WHERE start_date < 2524575600`。
+    //   游戏更新后这里可能过时，但失效方向是「回落原资源」，安全。
+    matches!(
+        chara_id,
+        1001..=1074
+            | 1076..=1100
+            | 1102..=1121
+            | 1124
+            | 1127
+            | 1129..=1137
+            | 1141
+            | 1143..=1145
+            | 1149
+    )
+}
+
+pub fn get_dress_sort_rows() -> Vec<(i32, i32, i32, i32)> {
+    let mut items = Vec::new();
+    let db_path = get_masterdb_path();
+    let conn = Connection::new();
+
+    if Connection::Open(conn, db_path.to_il2cpp_string(), ptr::null_mut(), ptr::null_mut(), 0) {
+        let query = Connection::Query(conn, "SELECT id, chara_id, disp_order, use_live_theater FROM dress_data".to_il2cpp_string());
+        if !query.is_null() {
+            while Query::Step(query) {
+                items.push((Query::GetInt(query, 0), Query::GetInt(query, 1), Query::GetInt(query, 2), Query::GetInt(query, 3)));
+            }
+            Query::Dispose(query);
+        }
+        Connection::CloseDB(conn);
+    }
+
+    items
+}
+
+pub fn get_card_rows() -> Vec<(i32, i32)> {
+    let mut items = Vec::new();
+    let db_path = get_masterdb_path();
+    let conn = Connection::new();
+
+    if Connection::Open(conn, db_path.to_il2cpp_string(), ptr::null_mut(), ptr::null_mut(), 0) {
+        let query = Connection::Query(conn, "SELECT id, chara_id FROM card_data".to_il2cpp_string());
+        if !query.is_null() {
+            while Query::Step(query) {
+                items.push((Query::GetInt(query, 0), Query::GetInt(query, 1)));
+            }
+            Query::Dispose(query);
+        }
+        Connection::CloseDB(conn);
+    }
+
+    items
+}
+
+/// Every dress in master.mdb as `(dress id, chara id, dress name)`, the name
+/// coming from text_data category 14 and left empty when there is none.
+pub fn get_all_dress_entries() -> Vec<(i32, i32, String)> {
+    let mut items = Vec::new();
+    let db_path = get_masterdb_path();
+    let conn = Connection::new();
+
+    if Connection::Open(conn, db_path.to_il2cpp_string(), ptr::null_mut(), ptr::null_mut(), 0) {
+        let sql = "SELECT D.id, D.chara_id, T.text FROM dress_data AS D \
+                   LEFT JOIN text_data AS T ON T.\"index\" = D.id AND T.id = 14";
+        let query = Connection::Query(conn, sql.to_il2cpp_string());
+        if !query.is_null() {
+            while Query::Step(query) {
+                let name_ptr = Query::GetText(query, 2);
+                let name = unsafe { name_ptr.as_ref() }
+                    .map(|s| s.as_utf16str().to_string())
+                    .unwrap_or_default();
+                items.push((Query::GetInt(query, 0), Query::GetInt(query, 1), name));
+            }
+            Query::Dispose(query);
+        }
+        Connection::CloseDB(conn);
+    }
+
+    items
 }
 
 pub fn get_all_music_ids() -> Vec<i32> {
