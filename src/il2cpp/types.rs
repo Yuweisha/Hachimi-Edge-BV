@@ -1220,6 +1220,25 @@ pub struct EventInfo {
     pub raise: *const MethodInfo,
     pub token: u32,
 }
+#[cfg(feature = "unity2020")]
+#[repr(C)]
+#[derive(Debug)]
+pub struct ParameterInfo {
+    pub name: *const ::std::os::raw::c_char,
+    pub position: i32,
+    pub token: u32,
+    pub parameter_type: *const Il2CppType,
+}
+#[cfg(feature = "unity2020")]
+#[repr(C)]
+#[derive(Debug)]
+pub struct CustomAttributesCache {
+    pub count: ::std::os::raw::c_int,
+    pub attributes: *mut *mut Il2CppObject,
+}
+#[cfg(feature = "unity2020")]
+pub type CustomAttributesCacheGenerator =
+    ::std::option::Option<unsafe extern "C" fn(arg1: *mut CustomAttributesCache)>;
 pub type InvokerMethod = ::std::option::Option<
     unsafe extern "C" fn(
         arg1: Il2CppMethodPointer,
@@ -1324,12 +1343,16 @@ pub struct Il2CppRGCTXData {
 #[repr(C)]
 pub struct MethodInfo {
     pub methodPointer: Il2CppMethodPointer,
+    #[cfg(not(feature = "unity2020"))]
     pub virtualMethodPointer: Il2CppMethodPointer,
     pub invoker_method: InvokerMethod,
     pub name: *const ::std::os::raw::c_char,
     pub klass: *mut Il2CppClass,
     pub return_type: *const Il2CppType,
+    #[cfg(not(feature = "unity2020"))]
     pub parameters: *mut *const Il2CppType,
+    #[cfg(feature = "unity2020")]
+    pub parameters: *const ParameterInfo,
     pub __bindgen_anon_1: MethodInfo__bindgen_ty_1,
     pub __bindgen_anon_2: MethodInfo__bindgen_ty_2,
     pub token: u32,
@@ -1465,6 +1488,7 @@ pub struct Il2CppClass {
     pub cctor_thread: usize,
     pub genericContainerHandle: Il2CppMetadataGenericContainerHandle,
     pub instance_size: u32,
+    #[cfg(not(feature = "unity2020"))]
     pub stack_slot_size: u32,
     pub actualSize: u32,
     pub element_size: u32,
@@ -1489,7 +1513,10 @@ pub struct Il2CppClass {
     pub packingSize: u8,
     pub _bitfield_align_1: [u8; 0],
     pub _bitfield_1: __BindgenBitfieldUnit<[u8; 2usize]>,
+    #[cfg(not(feature = "unity2020"))]
     pub vtable: __IncompleteArrayField<VirtualInvokeData>,
+    #[cfg(feature = "unity2020")]
+    pub vtable: [VirtualInvokeData; 32usize],
 }
 impl Il2CppClass {
     #[inline]
@@ -1855,6 +1882,8 @@ pub struct Il2CppCodeGenModule {
     pub rgctxsCount: u32,
     pub rgctxs: *const Il2CppRGCTXDefinition,
     pub debuggerMetadata: *const Il2CppDebuggerMetadataRegistration,
+    #[cfg(feature = "unity2020")]
+    pub customAttributeCacheGenerator: *const CustomAttributesCacheGenerator,
     pub moduleInitializer: Il2CppMethodPointer,
     pub staticConstructorTypeIndices: *mut TypeDefinitionIndex,
     pub metadataRegistration: *const Il2CppMetadataRegistration,

@@ -7,6 +7,10 @@ edition = "2021"
 name = "hachimi"
 crate-type = ["cdylib"]
 
+[features]
+# Unity 2020（国服/部分老客户端）的 il2cpp 结构体布局
+unity2020 = []
+
 [profile.release]
 opt-level = 3
 strip = true

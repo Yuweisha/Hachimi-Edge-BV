@@ -62,6 +62,11 @@ macro_rules! def_method_wrapper_fn {
     ($name:tt, $addr:tt, $ret:ty, $($v:ident: $t:ty),*) => {
         static mut $addr: usize = 0;
         pub fn $name($($v: $t),*) -> $ret {
+            // 国服等客户端可能缺该方法，get_method_addr 返回 0；
+            // 直接调用会跳到地址 0（pc=0 SIGSEGV）。这里降级返回零值。
+            if unsafe { $addr } == 0 {
+                return unsafe { std::mem::zeroed() };
+            }
             let orig_fn: extern "C" fn($($v: $t),*) -> $ret = unsafe { std::mem::transmute($addr) };
             orig_fn($($v),*)
         }
@@ -71,6 +76,9 @@ macro_rules! def_method_wrapper_fn {
 macro_rules! impl_addr_wrapper_fn {
     ($name:tt, $addr:tt, $ret:ty, $($v:ident: $t:ty),*) => {
         pub fn $name($($v: $t),*) -> $ret {
+            if unsafe { $addr } == 0 {
+                return unsafe { std::mem::zeroed() };
+            }
             let orig_fn: extern "C" fn($($v: $t),*) -> $ret = unsafe { std::mem::transmute($addr) };
             orig_fn($($v),*)
         }

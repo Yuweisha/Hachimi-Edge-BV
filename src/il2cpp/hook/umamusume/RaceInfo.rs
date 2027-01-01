@@ -27,6 +27,16 @@ pub fn init(umamusume: *const Il2CppImage) {
                 GET_COURSE_DISTANCE_ADDR = get_method_addr(RaceInfo, c"get_CourseDistance", 0);
                 GET_PHASECALC_ADDR = get_method_addr(RaceInfo, c"get_PhaseCalc", 0);
             }
+            // 国服 RaceInfo 没有 get_CourseOnlyDistance / get_RunUpDistance（解析为 0），
+            // 额外解析 get_CourseDistance 作为运行期回落。仅国服走这条。
+            Region::China => {
+                GET_COURSE_ONLY_DISTANCE_ADDR = get_method_addr(RaceInfo, c"get_CourseOnlyDistance", 0);
+                GET_RUN_UP_DISTANCE_ADDR = get_method_addr(RaceInfo, c"get_RunUpDistance", 0);
+                GET_COURSE_DISTANCE_ADDR = get_method_addr(RaceInfo, c"get_CourseDistance", 0);
+                GET_PHASE_MIDDLE_START_DISTANCE_ADDR = get_method_addr(RaceInfo, c"get_PhaseMiddleStartDistance", 0);
+                GET_PHASE_END_START_DISTANCE_ADDR = get_method_addr(RaceInfo, c"get_PhaseEndStartDistance", 0);
+                GET_PHASE_LAST_START_DISTANCE_ADDR = get_method_addr(RaceInfo, c"get_PhaseLastStartDistance", 0);
+            }
             _ => {
                 GET_COURSE_ONLY_DISTANCE_ADDR = get_method_addr(RaceInfo, c"get_CourseOnlyDistance", 0);
                 GET_RUN_UP_DISTANCE_ADDR = get_method_addr(RaceInfo, c"get_RunUpDistance", 0);

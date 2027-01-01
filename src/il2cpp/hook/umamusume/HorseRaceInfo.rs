@@ -117,10 +117,18 @@ fn reached_course_end(player_info: *mut Il2CppObject) -> bool {
     let race_info = RaceManager::get_RaceInfo();
     if race_info.is_null() { return false; }
 
-    let course_distance = if Hachimi::instance().game.region == Region::Global {
-        RaceInfo::get_CourseDistance(race_info) as f32
-    } else {
-        (RaceInfo::get_CourseOnlyDistance(race_info) + RaceInfo::get_RunUpDistance(race_info)) as f32
+    let course_distance = match Hachimi::instance().game.region {
+        Region::Global => RaceInfo::get_CourseDistance(race_info) as f32,
+        // 国服：两个上游属性缺失（返回 0），回落到 get_CourseDistance
+        Region::China => {
+            let only = RaceInfo::get_CourseOnlyDistance(race_info);
+            if only > 0 {
+                (only + RaceInfo::get_RunUpDistance(race_info)) as f32
+            } else {
+                RaceInfo::get_CourseDistance(race_info) as f32
+            }
+        }
+        _ => (RaceInfo::get_CourseOnlyDistance(race_info) + RaceInfo::get_RunUpDistance(race_info)) as f32,
     };
     if course_distance <= 0.0 { return false; }
 
