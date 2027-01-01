@@ -120,69 +120,33 @@ jobs:
         with:
           path: artifacts
 
-      - name: Assemble module zip
+      - name: Resolve version
         run: |
           set -euo pipefail
-
-          VERSION="${{ github.event.inputs.version }}"
-          if [ -z "$VERSION" ]; then
-            VERSION=$(awk '/^\[package\]/{flag=1} flag && /^version/{gsub(/"/,"",$3); print $3; exit}' Cargo.toml)
+          VERSION=""
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VERSION="${{ github.event.inputs.version }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            VERSION="${{ github.ref_name }}"
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "HACHIMI_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "HACHIMI_ARTIFACTS_DIR=$GITHUB_WORKSPACE/artifacts" >> "$GITHUB_ENV"
 
-          MOD=module
-          rm -rf "$MOD"
-          mkdir -p "$MOD/zygisk" "$MOD/META-INF/com/google/android"
-          cp packaging/zygisk/META-INF/com/google/android/update-binary  "$MOD/META-INF/com/google/android/"
-          cp packaging/zygisk/META-INF/com/google/android/updater-script "$MOD/META-INF/com/google/android/"
-          cp packaging/zygisk/verify.sh   "$MOD/verify.sh"
-          cp packaging/zygisk/customize.sh "$MOD/customize.sh"
-
-          # zygisk 目录布局：armeabi-v7a.so / arm64-v8a.so / x86.so / x86_64.so
-          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
-            src="artifacts/zygisk-$abi/libhachimi.so"
-            if [ -f "$src" ]; then
-              cp "$src" "$MOD/zygisk/$abi.so"
-              echo "  packed $abi"
-            else
-              echo "  ::warning::缺少 $abi 构建产物，跳过"
-            fi
-          done
-          # 至少要有一个 64 位产物
-          [ -f "$MOD/zygisk/arm64-v8a.so" ] || { echo "::error::arm64-v8a 缺失，无法打包"; exit 1; }
-
-          VERSION_CODE=$(echo "$VERSION" | awk -F. '{printf "%d%02d%02d", $1, $2, $3}')
-
-          cat > "$MOD/module.prop" <<EOF
-          id=hachimi-edge-bv
-          name=Hachimi Edge-BV
-          version=v$VERSION
-          versionCode=$VERSION_CODE
-          author=Yuweisha
-          description=Hachimi Edge (BV) Zygisk 模块 — 赛马娘多地区/国服支持
-          EOF
-
-          # 生成 sha256：verify.sh 用 (echo "<hash>  <file_path>" | sha256sum -c)，只看 hash 部分
-          cd "$MOD"
-          for f in module.prop customize.sh verify.sh zygisk/*.so; do
-            sha256sum "$f" | awk '{print $1}' > "$f.sha256"
-          done
-          cd ..
-
-          ZIP="hachimi-edge-bv-zygisk-v$VERSION.zip"
-          (cd "$MOD" && zip -r9 "../$ZIP" . -x '*.sha256~') > /dev/null
-          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
-          ls -lh "$ZIP"
+      # 与本地共用同一份打包脚本：目录条目齐全、update-binary 用 STORED、
+      # 每个文件生成 .sha256（verify.sh 会校验，缺一个就判 zip 损坏）。
+      # 版本取 release tag（ref_name），没有则回退 Cargo.toml 的 version。
+      - name: Package module zip
+        run: python3 tools/android/package_zygisk.py
 
       - name: Upload module zip
         uses: actions/upload-artifact@v7
         with:
           name: zygisk-module
-          path: hachimi-edge-bv-zygisk-v*.zip
+          path: build/hachimi-edge-bv-zygisk-*.zip
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v3
         with:
-          files: hachimi-edge-bv-zygisk-v*.zip
+          files: build/hachimi-edge-bv-zygisk-*.zip
           fail_on_unmatched_files: false

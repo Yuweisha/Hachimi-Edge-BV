@@ -1,7 +1,6 @@
-id=hachimi
-name=Hachimi
-version=v0.14.0
-versionCode=140
-author=LeadRDRK
-description=はちみーをなめると〜
-#updateJson=
+id=hachimi-edge-bv
+name=Hachimi Edge-BV
+version=v1.6.0
+versionCode=10600
+author=Yuweisha
+description=Hachimi Edge-BV Zygisk版

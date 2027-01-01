@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""本地打包 Zygisk 模块 zip。
+"""打包 Zygisk 模块 zip（本地与 CI 共用）。
 
-与 .github/workflows/build_zygisk.yml 的 package-module 对齐，但用 Python zipfile
-精确控制条目顺序与压缩方式（KernelSU/Magisk 的 busybox unzip 对通配符处理不一致，
-必须保证目录条目齐全、update-binary 用 STORED）。
+- 模板与 module.prop 来自 tools/android/zygisk-template/
+- 版本优先级：HACHIMI_VERSION 环境变量（CI 传 release tag）> Cargo.toml 的 version
+- 产物来源：HACHIMI_ARTIFACTS_DIR（CI，结构为 <dir>/zygisk-<abi>/libhachimi.so）
+            否则用本地 build/<target>/release/libhachimi.so
+
+用 Python zipfile 精确控制条目顺序与压缩方式：KernelSU/Magisk 的 busybox unzip
+对通配符处理不一致，必须保证目录条目齐全、update-binary 用 STORED，且每个文件
+都要有同名 .sha256（verify.sh 会校验，缺一个就判 zip 损坏）。
 """
 import hashlib
 import os
@@ -13,58 +18,65 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TPL = os.path.join(ROOT, "tools", "android", "zygisk-template")
 
-def read_version():
-    txt = open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8").read()
-    m = re.search(r'^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"', txt, re.M)
-    if not m:
-        sys.exit("Cargo.toml 里找不到 version")
-    return m.group(1)
-
-VERSION = read_version()
-parts = VERSION.split(".")
-VERSION_CODE = f"{int(parts[0])}{int(parts[1]):02d}{int(parts[2]):02d}" if len(parts) >= 3 else "10503"
-
-MOD = os.path.join(ROOT, "build", "zygisk-module")
-shutil.rmtree(MOD, ignore_errors=True)
-os.makedirs(os.path.join(MOD, "zygisk"))
-os.makedirs(os.path.join(MOD, "META-INF", "com", "google", "android"))
-
-PKG = os.path.join(ROOT, "packaging", "zygisk")
-shutil.copy(os.path.join(PKG, "META-INF/com/google/android/update-binary"),
-            os.path.join(MOD, "META-INF/com/google/android/update-binary"))
-shutil.copy(os.path.join(PKG, "META-INF/com/google/android/updater-script"),
-            os.path.join(MOD, "META-INF/com/google/android/updater-script"))
-shutil.copy(os.path.join(PKG, "verify.sh"), os.path.join(MOD, "verify.sh"))
-shutil.copy(os.path.join(PKG, "customize.sh"), os.path.join(MOD, "customize.sh"))
-
-# ABI -> 构建产物
 ABIS = {
     "arm64-v8a": "aarch64-linux-android",
     "armeabi-v7a": "armv7-linux-androideabi",
     "x86_64": "x86_64-linux-android",
     "x86": "i686-linux-android",
 }
-packed = []
-for abi, target in ABIS.items():
-    src = os.path.join(ROOT, "build", target, "release", "libhachimi.so")
-    if os.path.exists(src):
-        dst = os.path.join(MOD, "zygisk", f"{abi}.so")
-        shutil.copy(src, dst)
-        packed.append(abi)
-if "arm64-v8a" not in packed:
-    sys.exit("缺少 arm64-v8a 产物，无法打包")
 
-open(os.path.join(MOD, "module.prop"), "w", encoding="utf-8").write(
-    "id=hachimi-edge-bv\n"
-    "name=Hachimi Edge-BV\n"
-    f"version=v{VERSION}\n"
-    f"versionCode={VERSION_CODE}\n"
-    "author=Yuweisha\n"
-    "description=Hachimi Edge (BV) Zygisk 模块 — 赛马娘多地区/国服支持\n"
-)
 
-# 生成 sha256（verify.sh 只取 hash 部分）
+def read_cargo_version():
+    txt = open(os.path.join(ROOT, "Cargo.toml"), encoding="utf-8").read()
+    m = re.search(r'^\[package\][\s\S]*?^version\s*=\s*"([^"]+)"', txt, re.M)
+    if not m:
+        sys.exit("Cargo.toml 里找不到 version")
+    return m.group(1)
+
+
+def normalize(raw):
+    """返回 (prop 里的 version 字段, versionCode)。
+
+    release tag 形如 v1.6.0.0-bv，直接原样写进 prop；versionCode 取前三段数字
+    按 major*10000 + minor*100 + patch 计算（v1.6.0 -> 10600）。
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        raw = read_cargo_version()
+    shown = raw if raw.startswith("v") else f"v{raw}"
+
+    nums = re.findall(r"\d+", raw)
+    if len(nums) >= 3:
+        code = int(nums[0]) * 10000 + int(nums[1]) * 100 + int(nums[2])
+    elif len(nums) == 2:
+        code = int(nums[0]) * 10000 + int(nums[1]) * 100
+    elif len(nums) == 1:
+        code = int(nums[0]) * 10000
+    else:
+        sys.exit(f"无法从版本串里取数字: {raw!r}")
+    return shown, code
+
+
+def render_prop(version, code):
+    """把模板 module.prop 的 version / versionCode 换成目标值，其余原样保留。"""
+    src = open(os.path.join(TPL, "module.prop"), encoding="utf-8").read().replace("\r\n", "\n")
+    out, seen_v, seen_c = [], False, False
+    for line in src.split("\n"):
+        if line.startswith("version="):
+            out.append(f"version={version}")
+            seen_v = True
+        elif line.startswith("versionCode="):
+            out.append(f"versionCode={code}")
+            seen_c = True
+        else:
+            out.append(line)
+    if not (seen_v and seen_c):
+        sys.exit("模板 module.prop 缺少 version / versionCode 字段")
+    return "\n".join(out)
+
+
 def sha256_of(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -72,27 +84,13 @@ def sha256_of(path):
             h.update(chunk)
     return h.hexdigest()
 
-targets = ["module.prop", "customize.sh", "verify.sh"] + [f"zygisk/{a}.so" for a in packed]
-targets += ["META-INF/com/google/android/update-binary",
-            "META-INF/com/google/android/updater-script"]
-for rel in targets:
-    p = os.path.join(MOD, rel)
-    open(p + ".sha256", "w", encoding="utf-8").write(sha256_of(p))
-
-ZIP = os.path.join(ROOT, "build", f"hachimi-edge-bv-zygisk-v{VERSION}.zip")
-os.path.exists(ZIP) and os.remove(ZIP)
-
-# 目录条目显式写入；update-binary / updater-script 用 STORED（与参考包一致）
-DIRS = ["META-INF/", "META-INF/com/", "META-INF/com/google/",
-        "META-INF/com/google/android/", "zygisk/"]
-STORED = {"META-INF/com/google/android/updater-script",
-          "META-INF/com/google/android/update-binary"}
 
 def add_dir(zf, name):
     zi = zipfile.ZipInfo(name)
     zi.external_attr = (0o40755 << 16) | 0x10
     zi.compress_type = zipfile.ZIP_STORED
     zf.writestr(zi, b"")
+
 
 def add_file(zf, arc, path, stored=False):
     zi = zipfile.ZipInfo(arc)
@@ -102,6 +100,65 @@ def add_file(zf, arc, path, stored=False):
     with open(path, "rb") as f, zf.open(zi, "w", force_zip64=zi.file_size > 0xFFFFFFF0) as out:
         shutil.copyfileobj(f, out)
 
+
+def find_lib(abi, target):
+    """CI 走 artifacts 目录；本地走 build/<target>/release。"""
+    adir = os.environ.get("HACHIMI_ARTIFACTS_DIR")
+    if adir:
+        cands = [
+            os.path.join(adir, f"zygisk-{abi}", "libhachimi.so"),
+            os.path.join(adir, f"zygisk-{abi}", f"{abi}.so"),
+        ]
+        for c in cands:
+            if os.path.exists(c):
+                return c
+        return None
+    local = os.path.join(ROOT, "build", target, "release", "libhachimi.so")
+    return local if os.path.exists(local) else None
+
+
+VERSION, VERSION_CODE = normalize(os.environ.get("HACHIMI_VERSION", ""))
+
+MOD = os.path.join(ROOT, "build", "zygisk-module")
+shutil.rmtree(MOD, ignore_errors=True)
+os.makedirs(os.path.join(MOD, "zygisk"))
+os.makedirs(os.path.join(MOD, "META-INF", "com", "google", "android"))
+
+for rel in ["META-INF/com/google/android/update-binary",
+            "META-INF/com/google/android/updater-script",
+            "verify.sh", "customize.sh"]:
+    shutil.copy(os.path.join(TPL, rel.replace("/", os.sep)),
+                os.path.join(MOD, rel.replace("/", os.sep)))
+
+open(os.path.join(MOD, "module.prop"), "w", encoding="utf-8", newline="\n").write(
+    render_prop(VERSION, VERSION_CODE))
+
+packed = []
+for abi, target in ABIS.items():
+    src = find_lib(abi, target)
+    if src:
+        shutil.copy(src, os.path.join(MOD, "zygisk", f"{abi}.so"))
+        packed.append(abi)
+if "arm64-v8a" not in packed:
+    sys.exit("缺少 arm64-v8a 产物，无法打包")
+
+# 每个文件都要有 .sha256：verify.sh 的 extract() 解压后即校验，缺一个就判 zip 损坏
+targets = ["module.prop", "customize.sh", "verify.sh"] + [f"zygisk/{a}.so" for a in packed]
+targets += ["META-INF/com/google/android/update-binary",
+            "META-INF/com/google/android/updater-script"]
+for rel in targets:
+    p = os.path.join(MOD, rel.replace("/", os.sep))
+    open(p + ".sha256", "w", encoding="utf-8", newline="\n").write(sha256_of(p))
+
+ZIP = os.path.join(ROOT, "build", f"hachimi-edge-bv-zygisk-{VERSION}.zip")
+if os.path.exists(ZIP):
+    os.remove(ZIP)
+
+DIRS = ["META-INF/", "META-INF/com/", "META-INF/com/google/",
+        "META-INF/com/google/android/", "zygisk/"]
+STORED = {"META-INF/com/google/android/updater-script",
+          "META-INF/com/google/android/update-binary"}
+
 with zipfile.ZipFile(ZIP, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
     for d in DIRS:
         add_dir(zf, d)
@@ -110,20 +167,18 @@ with zipfile.ZipFile(ZIP, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
                 "META-INF/com/google/android/update-binary",
                 "META-INF/com/google/android/updater-script.sha256",
                 "META-INF/com/google/android/update-binary.sha256"]:
-        p = os.path.join(MOD, arc)
+        p = os.path.join(MOD, arc.replace("/", os.sep))
         if os.path.exists(p):
             add_file(zf, arc, p, stored=arc in STORED)
-    # 顶层文件
     for name in ["module.prop", "module.prop.sha256", "customize.sh", "customize.sh.sha256",
                  "verify.sh", "verify.sh.sha256"]:
         p = os.path.join(MOD, name)
         if os.path.exists(p):
             add_file(zf, name, p)
-    # zygisk 库
     for abi in packed:
         rel = f"zygisk/{abi}.so"
-        add_file(zf, rel, os.path.join(MOD, rel))
-        add_file(zf, rel + ".sha256", os.path.join(MOD, rel + ".sha256"))
+        add_file(zf, rel, os.path.join(MOD, "zygisk", f"{abi}.so"))
+        add_file(zf, rel + ".sha256", os.path.join(MOD, "zygisk", f"{abi}.so.sha256"))
 
 print(f"版本: {VERSION} (code={VERSION_CODE})")
 print(f"打包 ABI: {packed}")
