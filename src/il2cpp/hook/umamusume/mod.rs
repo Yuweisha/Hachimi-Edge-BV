@@ -227,6 +227,7 @@ pub mod HomeDefine;
 pub mod MasterDataManager;
 pub mod MasterHomeEventSchedule;
 pub mod MasterItemExchangeTop;
+pub mod DialogSingleModeMainCharacterDetail;
 
 pub fn init() {
     get_assembly_image_or_return!(image, "umamusume.dll");
@@ -426,7 +427,5 @@ pub fn init() {
     MasterDataManager::init(image);
     MasterHomeEventSchedule::init(image);
     MasterItemExchangeTop::init(image);
-    #[cfg(target_os = "windows")]
-    ErrorSkip::init(image);
-    LiveUnlock::init(image);
+    DialogSingleModeMainCharacterDetail::init(image);
 }
