@@ -1,5 +1,13 @@
 use std::{hash::Hasher, sync::Mutex};
 
+#[cfg(target_os = "android")]
+use std::{fs, path::PathBuf};
+
+#[cfg(target_os = "android")]
+use fnv::FnvHashMap;
+#[cfg(not(target_os = "android"))]
+use fnv::FnvHasher;
+#[cfg(target_os = "android")]
 use fnv::FnvHasher;
 use once_cell::sync::Lazy;
 use widestring::{Utf16Str, Utf16String};
@@ -39,7 +47,16 @@ pub trait LocalizedDataExt {
     fn load_extra_asset_bundle(&self) -> *mut Il2CppObject;
     fn load_replacement_font(&self) -> *mut Il2CppObject;
     fn load_tmp_replacement_font(&self) -> *mut Il2CppObject;
+
+    /// Android：按 RanKaeder 的方式加载 {data_dir}/mods 下的松散 AB
+    #[cfg(target_os = "android")]
+    fn load_mods_asset_bundles(&self) -> FnvHashMap<String, *mut Il2CppObject>;
 }
+
+#[cfg(target_os = "android")]
+static MODS_ASSET_BUNDLE_HANDLES: Lazy<Mutex<FnvHashMap<String, GCHandle>>> = Lazy::new(|| Mutex::default());
+#[cfg(target_os = "android")]
+static MODS_BUNDLES_LOADED: Lazy<Mutex<bool>> = Lazy::new(|| Mutex::new(false));
 
 static EXTRA_ASSET_BUNDLE_HANDLE: Lazy<Mutex<Option<GCHandle>>> = Lazy::new(|| Mutex::default());
 static CUSTOM_FONT_BUNDLE_HANDLE: Lazy<Mutex<Option<GCHandle>>> = Lazy::new(|| Mutex::default());
@@ -256,6 +273,114 @@ impl LocalizedDataExt for LocalizedData {
 
         *TMP_REPLACEMENT_FONT_HANDLE.lock().unwrap() = Some(GCHandle::new(tmp_font, false));
         tmp_font
+    }
+
+    /// Android 专用：扫描 {data_dir}/mods（无扩展名文件即 AssetBundle），
+    /// 用 LoadFromFile 加载并由全局句柄持有，返回 名字 -> bundle 映射。
+    #[cfg(target_os = "android")]
+    fn load_mods_asset_bundles(&self) -> FnvHashMap<String, *mut Il2CppObject> {
+        let mut loaded = MODS_BUNDLES_LOADED.lock().unwrap();
+        if *loaded {
+            let handles = MODS_ASSET_BUNDLE_HANDLES.lock().unwrap();
+            let mut result = FnvHashMap::default();
+            for (name, handle) in handles.iter() {
+                let bundle = handle.target();
+                if !bundle.is_null() {
+                    result.insert(name.clone(), bundle);
+                }
+            }
+            return result;
+        }
+
+        info!("[mods] 开始加载 mods asset bundles...");
+        let mut handles = MODS_ASSET_BUNDLE_HANDLES.lock().unwrap();
+        let mut result = FnvHashMap::default();
+
+        let mods_path = Some(Hachimi::instance().get_data_path("mods"));
+        let bundle_files = LocalizedData::scan_asset_bundle_files(&mods_path);
+
+        info!("[mods] 找到 {} 个候选 asset bundle 文件", bundle_files.len());
+
+        for (name, path) in bundle_files {
+            let path_str = path.to_string_lossy();
+            if path_str.is_empty() {
+                warn!("[mods] 空路径 '{}': {:?}", name, path);
+                continue;
+            }
+
+            let il2cpp_string = path_str.as_ref().to_il2cpp_string();
+            let bundle = AssetBundle::LoadFromFile_Internal_orig(il2cpp_string, 0, 0);
+            if bundle.is_null() {
+                warn!("[mods] 加载失败 '{}' <- {}", name, path_str);
+                continue;
+            }
+
+            info!("[mods] 已加载 '{}'", name);
+
+            let handle = GCHandle::new(bundle, false);
+            handles.insert(name.clone(), handle);
+            result.insert(name, bundle);
+        }
+
+        *loaded = true;
+        drop(loaded);
+        drop(handles);
+
+        info!("[mods] 完成，共 {} 个", result.len());
+        result
+    }
+}
+
+#[cfg(target_os = "android")]
+impl LocalizedData {
+    /// 扫描目录及子目录，收集所有无扩展名的文件（AssetBundle）
+    fn scan_asset_bundle_files(mods_path: &Option<PathBuf>) -> FnvHashMap<String, PathBuf> {
+        let mut bundle_files = FnvHashMap::default();
+
+        let Some(mods_path) = mods_path else {
+            return bundle_files;
+        };
+        if !mods_path.exists() {
+            warn!("[mods] 目录不存在: {:?}", mods_path);
+            return bundle_files;
+        }
+
+        if let Err(e) = Self::scan_directory_recursive(mods_path, &mut bundle_files) {
+            warn!("[mods] 扫描失败: {}", e);
+        }
+        bundle_files
+    }
+
+    fn scan_directory_recursive(
+        dir: &PathBuf,
+        bundle_files: &mut FnvHashMap<String, PathBuf>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+
+            if path.is_dir() {
+                Self::scan_directory_recursive(&path, bundle_files)?;
+            } else if path.is_file() {
+                if path.extension().is_none() {
+                    let file_name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "unknown".to_string());
+
+                    let relative_key = if let Ok(rel) = path.strip_prefix(dir.parent().unwrap_or(dir))
+                    {
+                        rel.to_string_lossy().replace('\\', "/")
+                    } else {
+                        file_name
+                    };
+
+                    info!("[mods] 候选: {} -> {:?}", relative_key, path);
+                    bundle_files.insert(relative_key, path);
+                }
+            }
+        }
+        Ok(())
     }
 }
 

@@ -23,7 +23,13 @@ static mut HANDLE: *mut c_void = null_mut();
 static mut DOMAIN: *mut Il2CppDomain = null_mut();
 
 pub unsafe fn dlsym(name: &str) -> usize {
-    symbols_impl::dlsym(HANDLE, name)
+    let addr = symbols_impl::dlsym(HANDLE, name);
+    if addr == 0 {
+        // 国服等加固版本会少导出部分 il2cpp_* 接口；lazy_fnptr! 拿到 0 后一旦被调用
+        // 就是 `blr 0` → SIGSEGV(pc=0)。这里把缺失名字打出来，便于定位与规避。
+        error!("dlsym NULL: {}", name);
+    }
+    addr
 }
 
 pub fn set_handle(handle: usize) {
@@ -38,7 +44,7 @@ pub fn get_assembly_image(assembly_name: &CStr) -> Result<*const Il2CppImage, Er
     let domain = unsafe { DOMAIN };
     let assembly = il2cpp_domain_assembly_open(domain, assembly_name.as_ptr());
     if assembly.is_null() {
-        Err(Error::AssemblyNotFound(assembly_name.to_str().unwrap().to_owned()))
+        Err(Error::AssemblyNotFound(assembly_name.to_string_lossy().into_owned()))
     }
     else {
         Ok(il2cpp_assembly_get_image(assembly))
@@ -48,7 +54,7 @@ pub fn get_assembly_image(assembly_name: &CStr) -> Result<*const Il2CppImage, Er
 pub fn get_class(image: *const Il2CppImage, namespace: &CStr, class_name: &CStr) -> Result<*mut Il2CppClass, Error> {
     let class = il2cpp_class_from_name(image, namespace.as_ptr(), class_name.as_ptr());
     if class.is_null() {
-        Err(Error::ClassNotFound(namespace.to_str().unwrap().to_owned(), class_name.to_str().unwrap().to_owned()))
+        Err(Error::ClassNotFound(namespace.to_string_lossy().into_owned(), class_name.to_string_lossy().into_owned()))
     }
     else {
         Ok(class)
@@ -58,7 +64,7 @@ pub fn get_class(image: *const Il2CppImage, namespace: &CStr, class_name: &CStr)
 pub fn get_method(class: *mut Il2CppClass, name: &CStr, args_count: i32) -> Result<*const MethodInfo, Error> {
     let method = il2cpp_class_get_method_from_name(class, name.as_ptr(), args_count);
     if method.is_null() {
-        Err(Error::MethodNotFound(name.to_str().unwrap().to_owned()))
+        Err(Error::MethodNotFound(name.to_string_lossy().into_owned()))
     }
     else {
         Ok(method)
@@ -75,8 +81,10 @@ pub fn get_method_overload(class: *mut Il2CppClass, name: &str, params: &[Il2Cpp
         }
 
         // Check name
+        // 注意：国服等加固版本的方法名可能含非 UTF-8 字节，必须用 lossy 比较，
+        // 否则 unwrap 遇到非 UTF-8 会 panic，进而 abort 整个 UnityMain 线程。
         let method_name = unsafe { CStr::from_ptr((*method).name) };
-        if method_name.to_str().unwrap() != name {
+        if method_name.to_string_lossy() != name {
             continue;
         }
 
@@ -109,7 +117,7 @@ pub fn get_method_addr(class: *mut Il2CppClass, name: &CStr, args_count: i32) ->
         unsafe { (*method).methodPointer }
     }
     else {
-        warn!("get_method_addr: {} = NULL", name.to_str().unwrap());
+        warn!("get_method_addr: {} = NULL", name.to_string_lossy());
         0
     }
 }
@@ -136,7 +144,7 @@ pub fn get_method_cached(class: *mut Il2CppClass, name: &CStr, args_count: i32) 
             if let Some(addr) = e.get().get(&(name.into(), args_count)) {
                 if *addr == 0 {
                     // Only error that get_method returns
-                    return Err(Error::MethodNotFound(name.to_str().unwrap().to_owned()));
+                    return Err(Error::MethodNotFound(name.to_string_lossy().into_owned()));
                 }
                 else {
                     return Ok(*addr as *const MethodInfo);
@@ -161,7 +169,7 @@ pub fn get_method_addr_cached(class: *mut Il2CppClass, name: &CStr, args_count: 
         unsafe { (*method).methodPointer }
     }
     else {
-        warn!("get_method_addr_cached: {} = NULL", name.to_str().unwrap());
+        warn!("get_method_addr_cached: {} = NULL", name.to_string_lossy());
         0
     }
 }
@@ -178,8 +186,8 @@ pub fn find_nested_class(class: *mut Il2CppClass, name: &CStr) -> Result<*mut Il
         }
     }
 
-    let class_name = unsafe { CStr::from_ptr((*class).name).to_str().unwrap() };
-    Err(Error::ClassNotFound(class_name.to_owned(), name.to_str().unwrap().to_owned()))
+    let class_name = unsafe { CStr::from_ptr((*class).name).to_string_lossy().into_owned() };
+    Err(Error::ClassNotFound(class_name.to_owned(), name.to_string_lossy().into_owned()))
 }
 
 pub fn get_field_value<T>(obj: *mut Il2CppObject, field: *mut FieldInfo) -> T {
@@ -207,7 +215,7 @@ pub fn set_field_object_value<T>(obj: *mut Il2CppObject, field: *mut FieldInfo, 
 pub fn get_field_from_name(class: *mut Il2CppClass, name: &CStr) -> *mut FieldInfo {
     let field = il2cpp_class_get_field_from_name(class, name.as_ptr());
     if field.is_null() {
-        warn!("get_field_from_name: {} = NULL", name.to_str().unwrap());
+        warn!("get_field_from_name: {} = NULL", name.to_string_lossy());
     }
 
     return field;
@@ -607,6 +615,7 @@ impl SingletonLike {
 
 // GCHandle wrapper
 #[repr(transparent)]
+#[derive(Clone)]
 pub struct GCHandle(u32);
 
 impl GCHandle {

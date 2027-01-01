@@ -2,7 +2,7 @@ use std::sync::atomic::{self, AtomicBool};
 use crate::{
     core::{Hachimi, game::Region},
     il2cpp::{
-        symbols::{get_field_from_name, get_method_addr, SingletonLike},
+        symbols::{get_class, get_field_from_name, get_method_addr, SingletonLike},
         types::*
     }
 };
@@ -19,6 +19,7 @@ pub fn is_home_init() -> bool {
 }
 
 static mut CLASS: *mut Il2CppClass = 0 as _;
+static mut EXECUTE_DATE_CHANGE_ADDR: usize = 0;
 pub fn class() -> *mut Il2CppClass {
     unsafe { CLASS }
 }
@@ -40,6 +41,7 @@ static mut GETCURRENTSCENEID_ADDR: usize = 0;
 impl_addr_wrapper_fn!(GetCurrentSceneId, GETCURRENTSCENEID_ADDR, SceneId, this: *mut Il2CppObject);
 
 static SCENE_ID_CACHE: atomic::AtomicI32 = atomic::AtomicI32::new(0);
+
 
 pub fn refresh_scene_id_cache(this: *mut Il2CppObject) {
     if !this.is_null() {
@@ -95,20 +97,27 @@ fn ChangeViewCommon(next_view_id: i32) {
     debug!("next_view_id = {}", next_view_id);
 }
 
+/// `SceneManager.ChangeViewJp(this, nextViewId, viewInfo, onCancel, onAccept,
+/// forceChange, isFastDestroy, fadeInDuration)` —— 实例方法，尾部还有隐藏的
+/// `const MethodInfo*`（第 9 个整型参数，ARM64 上走栈）。漏掉它时原函数从栈上
+/// 读到垃圾指针，切换 view 时在 il2cpp 内部 memcpy 越界（实测 tombstone：
+/// `SceneManager::ChangeViewJp+168`，fault addr 0x792ffffff0）。
 type ChangeViewJpfn = extern "C" fn(
     this: *mut Il2CppObject, next_view_id: i32, view_info: *mut Il2CppObject,
     callback_on_change_view_cancel: *mut Il2CppObject, callback_on_change_view_accept: *mut Il2CppObject,
-    force_change: bool, is_fast_destroy: bool, fade_in_duration: f32
+    force_change: bool, is_fast_destroy: bool, fade_in_duration: f32,
+    method: *mut std::ffi::c_void
 );
 extern "C" fn ChangeViewJp(
     this: *mut Il2CppObject, next_view_id: i32, view_info: *mut Il2CppObject,
     callback_on_change_view_cancel: *mut Il2CppObject, callback_on_change_view_accept: *mut Il2CppObject,
-    force_change: bool, is_fast_destroy: bool, fade_in_duration: f32
+    force_change: bool, is_fast_destroy: bool, fade_in_duration: f32,
+    method: *mut std::ffi::c_void
 ) {
     get_orig_fn!(ChangeViewJp, ChangeViewJpfn)(
         this, next_view_id, view_info, callback_on_change_view_cancel,
         callback_on_change_view_accept, force_change, is_fast_destroy,
-        fade_in_duration
+        fade_in_duration, method
     );
     ChangeViewCommon(next_view_id);
 }
@@ -116,18 +125,33 @@ extern "C" fn ChangeViewJp(
 type ChangeViewOtherfn = extern "C" fn(
     this: *mut Il2CppObject, next_view_id: i32, view_info: *mut Il2CppObject,
     callback_on_change_view_cancel: *mut Il2CppObject, callback_on_change_view_accept: *mut Il2CppObject,
-    force_change: bool
+    force_change: bool, method: *mut std::ffi::c_void
 );
 extern "C" fn ChangeViewOther(
     this: *mut Il2CppObject, next_view_id: i32, view_info: *mut Il2CppObject,
     callback_on_change_view_cancel: *mut Il2CppObject, callback_on_change_view_accept: *mut Il2CppObject,
-    force_change: bool
+    force_change: bool, method: *mut std::ffi::c_void
 ) {
     get_orig_fn!(ChangeViewOther, ChangeViewOtherfn)(
         this, next_view_id, view_info, callback_on_change_view_cancel,
-        callback_on_change_view_accept, force_change
+        callback_on_change_view_accept, force_change, method
     );
     ChangeViewCommon(next_view_id);
+}
+
+
+/// 触发游戏的「日期已变更」流程（`Gallop.DateChange.ExecuteDateChangeProcess`）。
+/// 它会销毁日期单例并弹出换日对话框，确认后由游戏自己走重载，比手动切 view 更接近原生行为。
+pub fn execute_date_change() -> bool {
+    let addr = unsafe { EXECUTE_DATE_CHANGE_ADDR };
+    if addr == 0 {
+        warn!("[recover] ExecuteDateChangeProcess 地址为空");
+        return false;
+    }
+    let f: extern "C" fn() = unsafe { std::mem::transmute(addr) };
+    warn!("[recover] 触发日期变更流程");
+    f();
+    true
 }
 
 pub fn init(umamusume: *const Il2CppImage) {
@@ -137,6 +161,11 @@ pub fn init(umamusume: *const Il2CppImage) {
         CLASS = SceneManager;
         GETCURRENTVIEWID_ADDR = get_method_addr(SceneManager, c"GetCurrentViewId", 0);
         GETCURRENTSCENEID_ADDR = get_method_addr(SceneManager, c"GetCurrentSceneId", 0);
+
+        if let Ok(date_change) = get_class(umamusume, c"Gallop", c"DateChange") {
+            EXECUTE_DATE_CHANGE_ADDR =
+                get_method_addr(date_change, c"ExecuteDateChangeProcess", 0);
+        }
         PHOTOCHECKOBJECT_FIELD = get_field_from_name(SceneManager, c"PhotoCheckObject");
         PHOTOLIBRARYOBJECT_FIELD = get_field_from_name(SceneManager, c"PhotoLibraryObject");
 

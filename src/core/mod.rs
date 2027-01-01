@@ -21,6 +21,7 @@ pub mod utils;
 pub mod http;
 pub mod tl_repo;
 pub mod log;
+#[cfg(not(target_os = "android"))]
 mod ipc;
 
 pub mod sugoi_client;
@@ -33,4 +34,5 @@ pub mod updater;
 pub mod taskbar;
 pub mod captions;
 pub mod live_utils;
+pub mod voice_replace;
 pub mod free_camera;

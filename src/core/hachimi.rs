@@ -7,9 +7,11 @@ use textwrap::wrap_algorithms::Penalties;
 
 use crate::{core::{gui, plugin_api::Plugin, updater}, gui_impl, hachimi_impl, il2cpp::{self, hook::umamusume::{CySpringController::SpringUpdateMode, GameSystem}, sql::{CharacterData, LiveData, SkillDataDesc, SkillInfo}}};
 
-use super::{game::{Game, Region}, ipc, plurals, template, template_filters, tl_repo, utils, Error, Interceptor};
+use super::{game::{Game, Region}, plurals, template, template_filters, tl_repo, utils, Error, Interceptor};
+#[cfg(not(target_os = "android"))]
+use super::ipc;
 
-pub const REPO_PATH: &str = "kairusds/Hachimi-Edge";
+pub const REPO_PATH: &str = "Yuweisha/Hachimi-Edge-BV";
 pub const CHANGELOG_REPO_ENDPOINT: &str = "https://codeberg.org/Hachimi-Edge/changelog/raw/branch/main";
 pub const GITHUB_API: &str = "https://api.github.com/repos";
 pub const CODEBERG_API: &str = "https://codeberg.org/api/v1/repos";
@@ -432,11 +434,25 @@ impl Hachimi {
             gui_impl::init();
         }
 
+        #[cfg(not(target_os = "android"))]
         if config.enable_ipc {
             ipc::start_http(config.ipc_listen_all);
         }
 
         hachimi_impl::on_hooking_finished(self);
+
+        // 在游戏开始加载资源之前把 mods 的 AB 注册好。
+        // Windows：load_mods_once（asset 名索引 + 指针直取）。
+        // Android：与 RanKaeder 原版一致，在 hooking 完成后立即预加载，
+        //          不能留到 LoadAsset_Internal 里惰性触发——那会在资源加载
+        //          关键路径上同步加载 bundle，导致主线程卡死（0% 卡住）。
+        #[cfg(target_os = "android")]
+        {
+            use crate::il2cpp::ext::LocalizedDataExt;
+            let _mods_bundles = self.localized_data.load().load_mods_asset_bundles();
+        }
+        #[cfg(not(target_os = "android"))]
+        crate::il2cpp::hook::UnityEngine_AssetBundleModule::AssetBundle::load_mods_once();
 
         Hachimi::instance().start_translation_updater_thread();
 
@@ -748,13 +764,15 @@ pub enum ShortcutOption {
     #[default]
     ThemeEditor,
     FreeCamera,
-    LiveVocalsSwap
+    LiveVocalsSwap,
+    FreeCameraToggle
 }
 
 impl ShortcutOption {
-    pub const ALL: [ShortcutOption; 3] = [
+    pub const ALL: [ShortcutOption; 4] = [
         ShortcutOption::ThemeEditor,
         ShortcutOption::FreeCamera,
+        ShortcutOption::FreeCameraToggle,
         ShortcutOption::LiveVocalsSwap
     ];
 }
@@ -764,6 +782,91 @@ pub struct ShortcutEntry {
     pub option: ShortcutOption,
     #[serde(default)]
     pub key: i32
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+pub struct GlobalCharReplaceEntry {
+    #[serde(default, alias = "origCharId")]
+    pub orig_char_id: i32,
+    #[serde(default, alias = "newChrId", alias = "newCharId")]
+    pub new_char_id: i32,
+    #[serde(default, alias = "newClothId")]
+    pub new_cloth_id: i32,
+    #[serde(default, alias = "replaceMini")]
+    pub replace_mini: bool,
+}
+
+impl Default for GlobalCharReplaceEntry {
+    fn default() -> Self {
+        Self {
+            orig_char_id: 0,
+            new_char_id: 0,
+            new_cloth_id: 0,
+            replace_mini: false,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Clone)]
+pub struct GlobalCharReplaceConfig {
+    /// 总开关
+    #[serde(default)]
+    pub enable: bool,
+    /// 自动替换服装：目标角色按场景自动选一套同 head_sub 的服装。
+    #[serde(default = "Config::default_true")]
+    pub auto_dress: bool,
+    /// 保留原动作：模型换成目标角色，但动作数据 / 动作路径 / motionDress 全部沿用原角色。
+    /// 关闭时动作整套跟目标角色（等价于旧的 replace_motion）。
+    #[serde(default)]
+    pub keep_original_motion: bool,
+    /// 模式开关（**唯一**的模式判定）
+    /// - `Some(true)` / 未配置且无旧字段 → 模式1：替换数据层（`_charaId` 变 B，语音/口头/互动/动作全 B）
+    /// - `Some(false)` → 模式2：只换模型，`_charaId` 保持 A，互动/语音/动作/数据全 A
+    ///
+    /// 旧配置里 `skin_only: true` 会被 `data_layer()` 反推成模式2。
+    #[serde(default)]
+    pub replace_data_layer: Option<bool>,
+    /// 旧字段（仅用于读取旧配置后反推模式；不再出现在 UI）
+    #[serde(default)]
+    pub skin_only: bool,
+    /// Live 声部强制角色（0 = 不启用）
+    #[serde(default)]
+    pub song_force_chara: i32,
+    #[serde(default)]
+    pub data: Vec<GlobalCharReplaceEntry>,
+}
+
+impl GlobalCharReplaceConfig {
+    /// 是否替换数据层（模式1）。唯一判定点，其他代码不要各自解释配置。
+    pub fn data_layer(&self) -> bool {
+        self.replace_data_layer.unwrap_or(!self.skin_only)
+    }
+
+    /// 模式2：只换模型
+    pub fn model_only(&self) -> bool {
+        self.enable && !self.data_layer()
+    }
+
+    /// 动作是否沿用原角色：显式开关，或模式2（只换模型时动作必然跟 A）
+    pub fn motion_from_orig(&self) -> bool {
+        // 仅模式1（数据层=目标角色）需要“借原角色动作/台词”；
+        // 模式2 的 _charaId 已还原成原角色，再做全局 B→A 映射会污染真 B 本体。
+        self.data_layer() && self.keep_original_motion
+    }
+}
+
+impl Default for GlobalCharReplaceConfig {
+    fn default() -> Self {
+        Self {
+            enable: false,
+            auto_dress: true,
+            keep_original_motion: false,
+            replace_data_layer: None,
+            skin_only: false,
+            song_force_chara: 0,
+            data: Vec::new(),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -955,6 +1058,40 @@ pub struct Config {
     #[serde(default)]
     pub disabled_hooks: FnvHashSet<String>,
 
+    /// Global character replacement, ported from Trainers' Legend G.
+    /// Also accepts the original `replaceGlobalChar` key from TLG's config.json.
+    #[serde(default, alias = "replaceGlobalChar")]
+    pub replace_global_char: GlobalCharReplaceConfig,
+
+    #[serde(default = "Config::default_bv_unlock_all")]
+    pub bv_unlock_all: bool,
+
+    #[serde(default = "Config::default_unlock_all_live")]
+    pub unlock_all_live: bool,
+
+    #[serde(default = "Config::default_cutin_fov_scale")]
+    pub cutin_fov_scale: f32,
+
+    #[serde(default = "Config::default_cutin_progress_slider")]
+    pub cutin_progress_slider: bool,
+
+    #[serde(default = "Config::default_cutin_block_ui_events")]
+    pub cutin_block_ui_events: bool,
+
+    #[serde(default)]
+    pub cutin_first_person: bool,
+
+    #[serde(default)]
+    pub cutin_free_camera: bool,
+
+    #[serde(default = "Config::default_intercept_error_dialog")]
+    pub intercept_error_dialog: bool,
+    /// 拦截游戏的资源自动清理（语音/模型等已下载文件不再被删）。
+    /// 默认 **false** = 只打日志（`[cleanup]`）观察触发时机，不拦。
+    /// 确认这些调用确实是「自动清理」而不是「修复资源」按钮后，再改 true。
+    #[serde(default)]
+    pub block_asset_cleanup: bool,
+
     // theme settings
     #[serde(default = "Config::default_ui_accent")]
     pub ui_accent_color: egui::Color32,
@@ -992,6 +1129,13 @@ impl Config {
     fn default_champions_live_resource_id() -> i32 { 15 }
     fn default_champions_live_year() -> i32 { 2025 }
     pub fn default_ui_accent() -> egui::Color32 { egui::Color32::from_rgb(100, 150, 240) }
+    pub fn default_bv_unlock_all() -> bool { true }
+
+    pub fn default_unlock_all_live() -> bool { true }
+    pub fn default_cutin_fov_scale() -> f32 { 1.0 }
+    pub fn default_cutin_progress_slider() -> bool { true }
+    pub fn default_cutin_block_ui_events() -> bool { true }
+    pub fn default_intercept_error_dialog() -> bool { true }
     pub fn default_window_fill() -> egui::Color32 { egui::Color32::from_rgba_premultiplied(27, 27, 27, 220) }
     pub fn default_panel_fill() -> egui::Color32 { egui::Color32::from_rgba_premultiplied(27, 27, 27, 220) }
     pub fn default_extreme_bg() -> egui::Color32 { egui::Color32::from_rgb(15, 15, 15) }
@@ -1494,5 +1638,67 @@ impl Default for SkillFormatting {
             name_short_lines: 1,
             name_short_mult: 1.0,
             name_sp_mult: 1.0 }
+    }
+}
+
+#[cfg(test)]
+mod global_char_replace_tests {
+    use super::{Config, GlobalCharReplaceConfig};
+
+    /// The `replaceGlobalChar` block from Trainers' Legend G's config.json must
+    /// deserialize as-is, camelCase keys included.
+    #[test]
+    fn parses_tlg_replace_global_char_block() {
+        let json = r#"{
+            "enable": false,
+            "data": [
+                {
+                    "origCharId": 1046,
+                    "newChrId": 1030,
+                    "newClothId": 103001,
+                    "replaceMini": false
+                }
+            ]
+        }"#;
+
+        let config: GlobalCharReplaceConfig = serde_json::from_str(json).expect("deserialize");
+        assert!(!config.enable);
+        assert!(config.data_layer(), "默认替换数据层（模式1）");
+        assert_eq!(config.data.len(), 1);
+
+        let entry = &config.data[0];
+        assert_eq!(entry.orig_char_id, 1046);
+        assert_eq!(entry.new_char_id, 1030);
+        assert_eq!(entry.new_cloth_id, 103001);
+        assert!(!entry.replace_mini);
+    }
+
+    /// The top-level config key from TLG is accepted next to Hachimi's own
+    /// snake_case spelling.
+    #[test]
+    fn config_accepts_tlg_top_level_key() {
+        let json = r#"{
+            "replaceGlobalChar": {
+                "enable": true,
+                "data": [
+                    { "origCharId": 1, "newChrId": 2, "newClothId": 201, "replaceMini": true }
+                ]
+            }
+        }"#;
+
+        let config: Config = serde_json::from_str(json).expect("deserialize");
+        assert!(config.replace_global_char.enable);
+        assert_eq!(config.replace_global_char.data.len(), 1);
+        assert!(config.replace_global_char.data[0].replace_mini);
+    }
+
+    /// Missing keys fall back to the defaults: disabled, universal dress
+    /// replacement on, no rules.
+    #[test]
+    fn defaults_when_absent() {
+        let config: Config = serde_json::from_str("{}").expect("deserialize");
+        assert!(!config.replace_global_char.enable);
+        assert!(config.replace_global_char.data_layer(), "默认模式1");
+        assert!(config.replace_global_char.data.is_empty());
     }
 }

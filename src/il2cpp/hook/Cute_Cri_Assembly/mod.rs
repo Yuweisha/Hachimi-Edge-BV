@@ -5,6 +5,7 @@ pub mod AudioPlayback;
 pub mod AudioManager;
 pub mod CuteAudioSource;
 pub mod CuteAudioSourcePool;
+pub mod AcbDup;
 
 pub fn init() {
     get_assembly_image_or_return!(image, "Cute.Cri.Assembly.dll");
@@ -16,4 +17,5 @@ pub fn init() {
     AudioManager::init(image);
     CuteAudioSource::init(image);
     CuteAudioSourcePool::init(image);
+    AcbDup::init();
 }

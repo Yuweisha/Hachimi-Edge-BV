@@ -67,6 +67,7 @@ menu:
   open_first_time_setup: "\uf135 打开初始化设置"
   graphics_heading: "\uf03e 图形设置"
   fps_label: "帧率限制"
+  fov_label: "特写FOV"
   vsync_label: "垂直同步"
   stay_on_top: "窗口置顶"
   translation_heading: "\uf02d 翻译"
@@ -151,9 +152,40 @@ tl_updater:
 
 config_editor:
   title: "配置编辑器"
+  custom_font_file_warning: "自定义字体文件缺失或不兼容，已回退到默认字体"
+  shadow_distance: "阴影距离"
+  soft_shadows: "柔和阴影"
+  soft_shadow_quality: "柔和阴影质量"
+  shadow_depth_bias: "阴影深度偏移"
+  shadow_normal_bias: "阴影法线偏移"
+  force_chara_shadows: "强制角色阴影"
+  story_shadow_type: "剧情阴影类型"
   general_tab: "\uf013 常规"
   graphics_tab: "\uf03e 图形"
   gameplay_tab: "\uf11b 游戏玩法"
+  char_replace_data_layer: "替换角色数据层（勾选=全换，取消=只换模型）"
+  char_replace_tab: "BV百宝箱"
+  char_replace_desc: "按角色 ID 替换游戏内角色与服装。"
+  char_replace_enable: "启用角色替换"
+  char_replace_auto_dress: "自动调整服装（按场景换装）"
+  char_replace_orig: "原角色"
+  char_replace_new: "新角色"
+  char_replace_cloth: "服装"
+  char_replace_mini: "替换迷你角色"
+  char_replace_delete: "删除配置"
+  char_replace_keep_motion: "保留原角色动作"
+  char_replace_skin_only: "只套皮（模型换成目标角色，动作/口型/配音仍用原角色）"
+  char_replace_empty:
+  char_replace_add: "\uf067 添加规则"
+  bv_unlock_all: "解锁未拥有的赛马娘与服装（Live 剧场）"
+  unlock_all_live: "解锁全部Live"
+  cutin_section: "特写（CutIn）镜头"
+  cutin_fov_scale: "特写FOV（镜头偏移对抗）"
+  cutin_progress_slider: "启用动画进度条"
+  cutin_free_camera: "过场动画自由视角"
+  cutin_first_person: "过场动画第一人称"
+  cutin_block_ui_events: "屏蔽抽卡名称遮罩（星级／名字／新！）"
+  intercept_error_dialog: "拦截错误弹窗"
   language: "语言"
   restore_defaults: "恢复默认设置"
   disable_overlay: "禁用覆盖层（GUI）"
@@ -162,13 +194,6 @@ config_editor:
     您将无法再访问配置编辑器。
     如非本意，请关闭此窗口并禁用此选项。
   meta_index_url: "翻译 Meta URL"
-  custom_font_file: "自定义字体"
-  custom_font_none_found: "未找到.hachifont字体包"
-  custom_font_file_warning: >-
-    自定义字体可能无法与翻译仓库良好兼容。
-    翻译是按特定字体设计的，因此自定义字体可能会导致
-    行距异常、文本溢出或裁剪。如果文本看起来奇怪，
-    你可以在这里切换回默认字体。
   custom_font_file: "自定义字体"
   custom_font_none_found: "未找到 .hachifont 字体包"
   debug_mode: "调试模式"
@@ -262,13 +287,6 @@ config_editor:
   skill_info_dialog: "自定义技能信息弹窗"
   homescreen_bgseason: "主界面背景季节"
   shadow_resolution: "阴影分辨率"
-  shadow_distance: "阴影距离"
-  soft_shadows: "柔和阴影"
-  soft_shadow_quality: "柔和阴影质量"
-  shadow_depth_bias: "阴影深度偏差"
-  shadow_normal_bias: "阴影法线偏差"
-  force_chara_shadows: "强制角色阴影"
-  story_shadow_type: "剧情阴影类型"
   hide_now_loading: "隐藏加载画面画面"
   ui_loading_show_orientation_guide: "隐藏加载画面方向提示"
   replace_to_builtin_font: "使用游戏默认字体"
@@ -366,6 +384,7 @@ race_stat_hud:
   secure_lead: "确保领先"
 
 free_camera:
+  toggle_shortcut_label: "切换自由视角"
   settings_title: "自由视角设置"
   section_general: "\uf013 通用"
   section_live: "\uf130 演唱会"
@@ -389,6 +408,7 @@ free_camera:
   mode_free: "自由移动"
   mode_first_person: "第一人称"
   mode_selfie_stick: "跟随角色"
+  mode_restore: "还原镜头"
   live_move_step: "Live 移动步长"
   race_move_step: "比赛移动步长"
   look_step: "视角步长"
@@ -1196,3 +1216,11 @@ skill_data_desc:
         le: "可见赛马娘≤%{v}"
       distance_diff_top_float:
         le: "距第一名≤%{v}米"
+
+circle: "圆形"
+soft: "柔和"
+hard: "硬边"
+high: "高"
+medium: "中"
+low: "低"
+unknown: "未知"
