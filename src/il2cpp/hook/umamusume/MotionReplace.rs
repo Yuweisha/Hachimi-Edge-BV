@@ -69,31 +69,41 @@ fn post(ret: *mut Il2CppString) -> *mut Il2CppString {
     }
 }
 
-// 签名统一：this, 若干参数 -> String
-// Outgame: this, arg1(ptr), arg2(i32), arg3(i32), arg4(i32)
-type OutgameFn = extern "C" fn(*mut Il2CppObject, *mut Il2CppObject, i32, i32, i32) -> *mut Il2CppString;
+// 签名按 jp_decompiled 反编译核对（含 il2cpp 末尾隐藏的 MethodInfo*）：
+//   OutgameSwapMotionData.GetOutgameSwapMotionPath(string motionPath, int dressId,
+//       OutGameSwapMotionType motionType, int charaId = -1)      -> OutgameSwapMotionData.cs:254
+//   RaceSwapMotionData.GetRunningMotionPath(CharacterBuildInfo info, string category,
+//       string prefix, RaceSwapCategory swapCategory)            -> RaceSwapMotionData.cs:347
+//   RaceSwapMotionData.GetGateInMotionPath(CharacterBuildInfo info, DefaultPersonalityType personality,
+//       string position, RaceSwapCategory swapCategory)          -> RaceSwapMotionData.cs:417
+type OutgameFn = extern "C" fn(*mut Il2CppObject, *mut Il2CppString, i32, i32, i32, *mut std::ffi::c_void) -> *mut Il2CppString;
+type RunningFn = extern "C" fn(*mut Il2CppObject, *mut Il2CppObject, *mut Il2CppString, *mut Il2CppString, i32, *mut std::ffi::c_void) -> *mut Il2CppString;
+type GateInFn = extern "C" fn(*mut Il2CppObject, *mut Il2CppObject, i32, *mut Il2CppString, i32, *mut std::ffi::c_void) -> *mut Il2CppString;
+
 extern "C" fn GetOutgameSwapMotionPath(
-    this: *mut Il2CppObject, a1: *mut Il2CppObject, a2: i32, a3: i32, a4: i32,
+    this: *mut Il2CppObject, motion_path: *mut Il2CppString, dress_id: i32, motion_type: i32,
+    chara_id: i32, method: *mut std::ffi::c_void,
 ) -> *mut Il2CppString {
     let orig: OutgameFn = unsafe { std::mem::transmute(ORIG_OUTGAME.load(Ordering::Relaxed)) };
-    post(orig(this, a1, a2, a3, a4))
+    post(orig(this, motion_path, dress_id, motion_type, chara_id, method))
 }
 
-// Running/GateIn: this, arg1, arg2, arg3 (4 参)
-type FourFn = extern "C" fn(*mut Il2CppObject, *mut Il2CppObject, i32, i32) -> *mut Il2CppString;
 extern "C" fn GetRunningMotionPath(
-    this: *mut Il2CppObject, a1: *mut Il2CppObject, a2: i32, a3: i32,
+    this: *mut Il2CppObject, info: *mut Il2CppObject, category: *mut Il2CppString,
+    prefix: *mut Il2CppString, swap: i32, method: *mut std::ffi::c_void,
 ) -> *mut Il2CppString {
-    let orig: FourFn = unsafe { std::mem::transmute(ORIG_RUNNING.load(Ordering::Relaxed)) };
-    post(orig(this, a1, a2, a3))
+    let orig: RunningFn = unsafe { std::mem::transmute(ORIG_RUNNING.load(Ordering::Relaxed)) };
+    post(orig(this, info, category, prefix, swap, method))
 }
 
 extern "C" fn GetGateInMotionPath(
-    this: *mut Il2CppObject, a1: *mut Il2CppObject, a2: i32, a3: i32,
+    this: *mut Il2CppObject, info: *mut Il2CppObject, personality: i32,
+    position: *mut Il2CppString, swap: i32, method: *mut std::ffi::c_void,
 ) -> *mut Il2CppString {
-    let orig: FourFn = unsafe { std::mem::transmute(ORIG_GATEIN.load(Ordering::Relaxed)) };
-    post(orig(this, a1, a2, a3))
+    let orig: GateInFn = unsafe { std::mem::transmute(ORIG_GATEIN.load(Ordering::Relaxed)) };
+    post(orig(this, info, personality, position, swap, method))
 }
+
 
 fn hook_one(
     h: &std::sync::Arc<Hachimi>,
